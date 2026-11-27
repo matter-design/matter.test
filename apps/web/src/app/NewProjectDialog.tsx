@@ -4,7 +4,7 @@ import { startTransition, useActionState, useEffect, useRef, useState } from "re
 import type { Platform } from "@mattertest/core";
 import { createProject, detectSitePlatform, type DetectResult, type NewProjectState } from "@/app/actions";
 import { PLATFORM_LABEL } from "@/lib/format";
-import { CRAWL_PAGES, ENVIRONMENT_OPTIONS, PAGES_PER_TYPE } from "@/lib/environments";
+import { CRAWL_PAGES, ENVIRONMENT_OPTIONS } from "@/lib/environments";
 
 const PACKS: Partial<Record<Platform, string>> = { bigcommerce: "BigCommerce", shopify: "Shopify", wordpress: "WordPress" };
 
@@ -55,6 +55,8 @@ function NewProjectForm({ onCancel }: { onCancel: () => void }) {
   }, [url]);
 
   const platform = detect.state === "done" && detect.ok ? detect.platform : undefined;
+  const hasUrl = url.trim().length > 0;
+  const willRun = runFirst && hasUrl;
   const err = (k: keyof NonNullable<NewProjectState["fields"]>) => state.fields?.[k];
   const fieldProps = (k: keyof NonNullable<NewProjectState["fields"]>) =>
     err(k) ? { "aria-invalid": true as const, "aria-describedby": `np-${k}-err` } : {};
@@ -92,8 +94,8 @@ function NewProjectForm({ onCancel }: { onCancel: () => void }) {
               {errorText("name")}
             </div>
             <div className="field">
-              <label htmlFor="np-url">Website URL</label>
-              <input id="np-url" name="url" type="url" className="input" required placeholder="https://www.example.com.au" value={url} onChange={(e) => setUrl(e.target.value)} {...fieldProps("url")} />
+              <label htmlFor="np-url">Website URL <span className="hint muted small">(optional)</span></label>
+              <input id="np-url" name="url" type="url" className="input" placeholder="https://www.example.com.au" value={url} onChange={(e) => setUrl(e.target.value)} {...fieldProps("url")} />
               {errorText("url")}
             </div>
             <div className="field">
@@ -107,18 +109,6 @@ function NewProjectForm({ onCancel }: { onCancel: () => void }) {
           </div>
           <PlatformBanner detect={detect} />
           <input type="hidden" name="platform" value={platform ?? ""} />
-        </section>
-
-        <section>
-          <h3>Site check</h3>
-          <div className="fields">
-            <div className="field">
-              <label htmlFor="np-pages">Pages to crawl</label>
-              <input id="np-pages" name="crawlMaxPages" type="number" inputMode="numeric" className="input" min={CRAWL_PAGES.min} max={CRAWL_PAGES.max} step={1} required value={pages} onChange={(e) => setPages(e.target.value)} aria-describedby="np-pages-hint" {...fieldProps("crawlMaxPages")} />
-              <span id="np-pages-hint" className="small muted">Every crawled page gets link checks. Accessibility, speed, SEO, security and screenshots test {PAGES_PER_TYPE === 1 ? "one page" : `${PAGES_PER_TYPE} pages`} of each page type.</span>
-              {errorText("crawlMaxPages")}
-            </div>
-          </div>
         </section>
 
         <section>
@@ -139,19 +129,27 @@ function NewProjectForm({ onCancel }: { onCancel: () => void }) {
 
         <section className="note">
           <label className="row" style={{ gap: 10, alignItems: "flex-start", cursor: "pointer" }}>
-            <input type="checkbox" name="runFirstCheck" checked={runFirst} onChange={(e) => setRunFirst(e.target.checked)} style={{ width: 18, height: 18, margin: "2px 0 0" }} />
+            <input type="checkbox" name="runFirstCheck" checked={willRun} disabled={!hasUrl} onChange={(e) => setRunFirst(e.target.checked)} style={{ width: 18, height: 18, margin: "2px 0 0" }} />
             <span className="stack" style={{ gap: 2 }}>
               <strong>Run the first site check now</strong>
-              <span className="small">Leave this off for sites that block automated visitors until they allowlist MatterTest.</span>
+              <span className="small">{hasUrl ? "Leave this off for sites that block automated visitors until they allowlist MatterTest." : "Add a website URL above to run the first check \u2014 or add one later in Settings."}</span>
             </span>
           </label>
-          {runFirst && (
-            <ol className="next-steps">
-              <li>Crawl the site, up to {Number(pages) > 0 ? Number(pages) : CRAWL_PAGES.default} pages, group them by page type and check every link</li>
-              <li>Check SEO, accessibility (WCAG 2.2 AA), speed and security basics on {PAGES_PER_TYPE === 1 ? "one page" : `${PAGES_PER_TYPE} pages`} of each type</li>
-              <li>{platform && PACKS[platform] ? `Run the ${PACKS[platform]} check pack` : "Run the platform check pack if the platform has one"}</li>
-              <li>Take the first screenshots in Chrome, Firefox and Safari as the visual baseline</li>
-            </ol>
+          {willRun && (
+            <div className="stack" style={{ gap: 12, marginTop: 12 }}>
+              <div className="field">
+                <label htmlFor="np-pages">Pages to crawl</label>
+                <input id="np-pages" name="crawlMaxPages" type="number" inputMode="numeric" className="input" min={CRAWL_PAGES.min} max={CRAWL_PAGES.max} step={1} required value={pages} onChange={(e) => setPages(e.target.value)} aria-describedby="np-pages-hint" {...fieldProps("crawlMaxPages")} />
+                <span id="np-pages-hint" className="small muted">Every crawled page gets SEO and link checks. Accessibility, speed, security and screenshots test the key pages (homepage, login, search, product listing and detail, cart, checkout, contact, blog), found automatically; set them in Site check settings.</span>
+                {errorText("crawlMaxPages")}
+              </div>
+              <ol className="next-steps">
+                <li>Crawl the site, up to {Number(pages) > 0 ? Number(pages) : CRAWL_PAGES.default} pages, group them by page type and check every link</li>
+                <li>Check SEO on every page, and accessibility (WCAG 2.2 AA), speed and security basics on the key pages</li>
+                <li>{platform && PACKS[platform] ? `Run the ${PACKS[platform]} check pack` : "Run the platform check pack if the platform has one"}</li>
+                <li>Take the first screenshots in Chrome, Firefox and Safari as the visual baseline</li>
+              </ol>
+            </div>
           )}
         </section>
       </div>
@@ -159,7 +157,7 @@ function NewProjectForm({ onCancel }: { onCancel: () => void }) {
       <div className="dialog-foot">
         <button type="button" className="btn btn-outline" onClick={onCancel}>Cancel</button>
         <button type="submit" className="btn" disabled={pending}>
-          {pending ? "Creating…" : runFirst ? "Create and run first check" : "Create project"}
+          {pending ? "Creating…" : willRun ? "Create and run first check" : "Create project"}
         </button>
       </div>
     </form>

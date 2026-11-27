@@ -140,7 +140,7 @@ const httpUrl = (label: string) =>
 
 const NewProject = z.object({
   name: z.string().trim().min(1, "Project name is required").max(120),
-  url: httpUrl("website address"),
+  url: z.preprocess((v) => (typeof v === "string" ? v.trim() : v), z.union([z.literal(""), httpUrl("website address")])),
   environment: z.enum(ENVIRONMENT_NAMES, { message: "Choose an environment" }),
   jiraKey: z
     .string()
@@ -184,11 +184,11 @@ export async function createProject(_prev: NewProjectState, formData: FormData):
   const platform = PLATFORMS_DETECTABLE.has(input.platform as Platform) ? (input.platform as Platform) : "custom";
   const slug = slugify(input.name);
 
-  const { projectId, env } = await db.transaction(async (tx) => {
+  const { projectId, env, duplicate } = await db.transaction(async (tx) => {
     const [existing] = await tx.select().from(clients).where(eq(clients.slug, slug));
     const client = existing ?? (await tx.insert(clients).values({ name: input.name, slug }).returning())[0]!;
     const [dupe] = await tx.select({ id: projects.id }).from(projects).where(and(eq(projects.clientId, client.id), eq(projects.name, input.name)));
-    if (dupe) return { projectId: dupe.id, env: null };
+    if (dupe) return { projectId: dupe.id, env: null, duplicate: true };
     const [project] = await tx
       .insert(projects)
       .values({
@@ -201,14 +201,18 @@ export async function createProject(_prev: NewProjectState, formData: FormData):
         crawlMaxPages: input.crawlMaxPages,
       })
       .returning();
-    const [created] = await tx.insert(environments).values({ projectId: project!.id, name: input.environment, baseUrl: new URL(input.url).toString() }).returning();
-    return { projectId: project!.id, env: created! };
+    let created: typeof environments.$inferSelect | null = null;
+    if (input.url) {
+      const [row] = await tx.insert(environments).values({ projectId: project!.id, name: input.environment, baseUrl: new URL(input.url).toString() }).returning();
+      created = row ?? null;
+    }
+    return { projectId: project!.id, env: created, duplicate: false };
   });
 
-  if (!env) return { error: `There is already a project called "${input.name}".`, fields: { name: "Choose a different name" } };
+  if (duplicate) return { error: `There is already a project called "${input.name}".`, fields: { name: "Choose a different name" } };
 
   let queued = "";
-  if (input.runFirstCheck) {
+  if (input.runFirstCheck && env) {
     try {
       await queueSiteCheck(env, input.crawlMaxPages, user.email, `First site check: ${env.name}`);
     } catch {
