@@ -1,12 +1,13 @@
 "use server";
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
 import type { CheckCategory, Platform } from "@mattertest/core";
+import { MAX_ADDED_PAGES, keyPagePath, type AddedPage } from "@mattertest/core/keys";
 import { detectPlatform } from "@mattertest/checks/platform";
-import { baselines, clients, environments, findings, projects, runs, tasks } from "@mattertest/db";
+import { authProfiles, baselines, clientQuestions, clients, environments, findings, healEvents, planTracks, projects, requirements, runs, sources, tasks, testPlans } from "@mattertest/db";
 import { requireUser } from "@/lib/auth";
 import { CRAWL_PAGES, ENVIRONMENT_NAMES } from "@/lib/environments";
 import { db, siteCheckQueue } from "@/lib/server";
@@ -17,14 +18,14 @@ const CATEGORIES: CheckCategory[] = ["crawl", "links", "seo", "security", "acces
 type Env = typeof environments.$inferSelect;
 
 /** Create a site-check task + run and put it on the queue. If the queue is unreachable the run is marked failed and the error rethrown. */
-async function queueSiteCheck(env: Env, maxPages: number, requestedBy: string, title = `Site check: ${env.name}`) {
+async function queueSiteCheck(env: Env, maxPages: number, requestedBy: string, title = `Site check: ${env.name}`, addedPages: AddedPage[] = []) {
   const [task] = await db
     .insert(tasks)
-    .values({ projectId: env.projectId, kind: "site-check", trigger: "manual", title, params: { maxPages, categories: CATEGORIES, perfThrottle: "mobile", requestedBy } })
+    .values({ projectId: env.projectId, kind: "site-check", trigger: "manual", title, params: { maxPages, addedPages, categories: CATEGORIES, perfThrottle: "mobile", requestedBy } })
     .returning();
   const [run] = await db.insert(runs).values({ taskId: task!.id, environmentId: env.id }).returning();
   try {
-    await siteCheckQueue().add("site-check", { taskId: task!.id, runId: run!.id, environmentId: env.id, baseUrl: env.baseUrl, categories: CATEGORIES, maxPages });
+    await siteCheckQueue().add("site-check", { taskId: task!.id, runId: run!.id, environmentId: env.id, baseUrl: env.baseUrl, categories: CATEGORIES, maxPages, addedPages });
   } catch (e) {
     const message = "Could not reach the job queue (is Redis running?)";
     await db.update(runs).set({ status: "failed", finishedAt: new Date(), summary: { error: message } }).where(eq(runs.id, run!.id));
@@ -47,13 +48,13 @@ export async function startSiteCheck(formData: FormData) {
   const user = await requireUser();
   const { environmentId } = StartInput.parse(Object.fromEntries(formData));
   const [row] = await db
-    .select({ env: environments, maxPages: projects.crawlMaxPages })
+    .select({ env: environments, maxPages: projects.crawlMaxPages, addedPages: projects.addedPages })
     .from(environments)
     .innerJoin(projects, eq(projects.id, environments.projectId))
     .where(eq(environments.id, environmentId));
   if (!row) throw new Error("Environment not found");
-  const { env, maxPages } = row;
-  await queueSiteCheck(env, maxPages, user.email);
+  const { env, maxPages, addedPages } = row;
+  await queueSiteCheck(env, maxPages, user.email, undefined, addedPages);
   revalidatePath(`/projects/${env.projectId}`);
   revalidatePath("/");
 }
@@ -62,15 +63,41 @@ export async function startSiteCheck(formData: FormData) {
  * Approve the "now" screenshot of a visual change as the new baseline for that page/browser/viewport,
  * and close the finding. The old baseline stays in the table as history.
  */
-export type CrawlSettingsState = { error?: string; saved?: boolean };
+export type CrawlSettingsState = { error?: string; saved?: boolean; pageErrors?: Record<number, string> };
 
-/** Save a project's "Pages to crawl" setting. */
+/** "Pages to crawl", saved as soon as it's changed so the next check always uses what's on screen. */
+export async function saveCrawlPages(projectId: string, pages: string): Promise<{ error?: string; saved?: number }> {
+  await requireUser();
+  const id = z.string().uuid().parse(projectId);
+  const parsed = crawlPages.safeParse(pages);
+  if (!parsed.success) return { error: parsed.error.issues[0]!.message };
+  await db.update(projects).set({ crawlMaxPages: parsed.data }).where(eq(projects.id, id));
+  revalidatePath(`/projects/${id}`);
+  return { saved: parsed.data };
+}
+
+/** Save a project's site check settings: "Pages to crawl" and the pages added under Key pages. */
 export async function saveCrawlSettings(_prev: CrawlSettingsState, formData: FormData): Promise<CrawlSettingsState> {
   await requireUser();
   const projectId = z.string().uuid().parse(formData.get("projectId"));
   const parsed = crawlPages.safeParse(formData.get("crawlMaxPages"));
   if (!parsed.success) return { error: parsed.error.issues[0]!.message };
-  await db.update(projects).set({ crawlMaxPages: parsed.data }).where(eq(projects.id, projectId));
+  // Each added page: a label and a path, or a full address (only its path and query are kept, so it works on every
+  // environment). Rows left completely empty are dropped; the same address twice is kept once.
+  const labels = formData.getAll("pageLabel").map((v) => String(v).trim().slice(0, 100));
+  const addresses = formData.getAll("pagePath").map((v) => String(v).trim().slice(0, 2000));
+  const addedPages: AddedPage[] = [];
+  const pageErrors: Record<number, string> = {};
+  addresses.forEach((raw, i) => {
+    const label = labels[i] ?? "";
+    if (!raw && !label) return;
+    const path = keyPagePath(raw);
+    if (!path) pageErrors[i] = raw ? "Enter a path like /cart or a full address" : "Enter the page's address";
+    else if (!addedPages.some((p) => p.path === path)) addedPages.push({ label: label || path, path });
+  });
+  if (Object.keys(pageErrors).length) return { pageErrors };
+  if (addedPages.length > MAX_ADDED_PAGES) return { error: `Add at most ${MAX_ADDED_PAGES} pages` };
+  await db.update(projects).set({ crawlMaxPages: parsed.data, addedPages }).where(eq(projects.id, projectId));
   revalidatePath(`/projects/${projectId}`);
   return { saved: true };
 }
@@ -220,4 +247,45 @@ export async function detectSitePlatform(url: string): Promise<DetectResult> {
     const timeout = (e as Error).name === "TimeoutError";
     return { ok: false, reason: timeout ? "The site took too long to answer" : "Could not reach the site" };
   }
+}
+
+
+export type DeleteProjectState = { error?: string };
+
+/** Delete a project and everything under it, after typing its name. Irreversible. */
+export async function deleteProject(_prev: DeleteProjectState, formData: FormData): Promise<DeleteProjectState> {
+  await requireUser();
+  const projectId = z.string().uuid().parse(formData.get("projectId"));
+  const [project] = await db.select({ name: projects.name }).from(projects).where(eq(projects.id, projectId));
+  if (!project) return { error: "Project not found." };
+  if (String(formData.get("confirm") ?? "").trim().toLowerCase() !== project.name.toLowerCase())
+    return { error: `Type the project's name, “${project.name}”, to delete it.` };
+
+  // Project-level foreign keys don't cascade, so remove children in dependency order in one transaction.
+  // (Run, plan and source children cascade in the schema.)
+  try {
+    await db.transaction(async (tx) => {
+      const taskIds = (await tx.select({ id: tasks.id }).from(tasks).where(eq(tasks.projectId, projectId))).map((r) => r.id);
+      const runIds = taskIds.length ? (await tx.select({ id: runs.id }).from(runs).where(inArray(runs.taskId, taskIds))).map((r) => r.id) : [];
+      const envIds = (await tx.select({ id: environments.id }).from(environments).where(eq(environments.projectId, projectId))).map((r) => r.id);
+
+      if (runIds.length) await tx.delete(healEvents).where(inArray(healEvents.runId, runIds)); // refs runs + testCases
+      await tx.delete(findings).where(eq(findings.projectId, projectId)); // refs runs
+      if (runIds.length) await tx.delete(runs).where(inArray(runs.id, runIds)); // cascades pages/checkResults/artefacts
+      await tx.delete(testPlans).where(eq(testPlans.projectId, projectId)); // cascades userStories/scenarios/testCases/locatorMaps; refs tasks
+      await tx.delete(clientQuestions).where(eq(clientQuestions.projectId, projectId));
+      await tx.delete(requirements).where(eq(requirements.projectId, projectId));
+      await tx.delete(planTracks).where(eq(planTracks.projectId, projectId));
+      await tx.delete(sources).where(eq(sources.projectId, projectId)); // cascades sourceChunks
+      if (taskIds.length) await tx.delete(tasks).where(inArray(tasks.id, taskIds));
+      if (envIds.length) await tx.delete(baselines).where(inArray(baselines.environmentId, envIds));
+      await tx.delete(environments).where(eq(environments.projectId, projectId)); // refs authProfiles
+      await tx.delete(authProfiles).where(eq(authProfiles.projectId, projectId));
+      await tx.delete(projects).where(eq(projects.id, projectId));
+    });
+  } catch {
+    return { error: "Couldn't delete the project. If a check or draft is running, wait for it to finish and try again." };
+  }
+  revalidatePath("/");
+  redirect("/");
 }

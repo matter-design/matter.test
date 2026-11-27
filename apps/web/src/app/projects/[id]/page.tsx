@@ -4,10 +4,13 @@ import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { environments, findings } from "@mattertest/db";
 import { db } from "@/lib/server";
 import { startSiteCheck } from "@/app/actions";
+import { DeleteProject } from "./DeleteProject";
 import { Shell } from "@/components/Shell";
 import { RunStatus, SeverityPill } from "@/components/badges";
 import { VisualChange } from "@/components/VisualChange";
-import { CrawlSettings } from "./CrawlSettings";
+import { AutoRefresh } from "@/components/AutoRefresh";
+import { RunProgress, type Progress } from "@/components/RunProgress";
+import { CrawlSettings, UnsavedSettingsNote, type CheckedPage } from "./CrawlSettings";
 import { healthForRun, latestSiteCheck, projectWithClient, recentActivity } from "@/lib/queries";
 import { CATEGORY_LABEL, PLATFORM_LABEL, TRIGGER_LABEL, dateTime, duration, plural, timeAgo } from "@/lib/format";
 
@@ -67,8 +70,23 @@ export default async function ProjectDashboard({ params, searchParams }: { param
             {envs.map((e) => <option key={e.id} value={e.id}>{e.name[0]!.toUpperCase() + e.name.slice(1)} · {new URL(e.baseUrl).host}</option>)}
           </select>
           <button type="submit" className="btn" disabled={!envs.length || !!inFlight}>{inFlight ? "Check in progress" : "Run site check"}</button>
+          <UnsavedSettingsNote />
         </form>
       </div>
+
+      <AutoRefresh active={!!inFlight} everyMs={4000} />
+      {inFlight && (
+        <section className="panel working-panel" aria-label="Site check progress" style={{ marginBottom: 20 }}>
+          <RunProgress
+            title={inFlight.title}
+            status={inFlight.status}
+            progress={((inFlight.summary as { progress?: Progress } | null)?.progress) ?? null}
+            startedAt={inFlight.startedAt?.toISOString() ?? null}
+            queuedLabel="Waiting for another site check to finish"
+          />
+          <span className="small muted">It runs in the background: you can leave this page and carry on. Progress shows under Running now in the sidebar, and the results appear here when it finishes.</span>
+        </section>
+      )}
 
       {queue === "failed" && (
         <p className="error" role="alert">The project was created, but the first check could not be queued because the job queue is not reachable. Start the worker and Redis, then press Run site check.</p>
@@ -76,7 +94,7 @@ export default async function ProjectDashboard({ params, searchParams }: { param
 
       {!latest ? (
         <section className="empty">
-          {inFlight ? "The first site check is in progress. Results appear here when it finishes." : "No site check has finished yet. Press Run site check to start one."}
+          {inFlight ? "The first site check is running. Its results appear here when it finishes." : "No site check has finished yet. Press Run site check to start one."}
         </section>
       ) : (
         <>
@@ -167,7 +185,19 @@ export default async function ProjectDashboard({ params, searchParams }: { param
       )}
 
       <div className="section">
-        <CrawlSettings projectId={id} crawlMaxPages={project.crawlMaxPages} />
+        <CrawlSettings
+          projectId={id}
+          crawlMaxPages={project.crawlMaxPages}
+          addedPages={project.addedPages}
+          tested={(latest?.summary as { keyPages?: CheckedPage[] } | null)?.keyPages ?? []}
+          suggested={(latest?.summary as { suggestedPages?: CheckedPage[] } | null)?.suggestedPages ?? []}
+          platform={project.platform}
+          lastCheckAt={latest ? (latest.finishedAt ?? latest.createdAt) : null}
+          pagesCrawled={summary.pages ?? null}
+        />
+      </div>
+      <div className="section">
+        <DeleteProject projectId={id} name={project.name} />
       </div>
     </Shell>
   );
