@@ -10,3 +10,5 @@ artefacts/
 test-results/
 playwright-report/
 .cache/
+/state.json
+.DS_Store

@@ -211,8 +211,8 @@ async function ingestSource(db: Db, source: Source, deps: AgentDeps, onStep: Ste
     const storedChunks = chunks.map((c) => ({ ...c, id: idAt.get(c.position)! }));
 
     // An older version of the same document no longer feeds the plans: same link, or for uploads the same name.
-    // Confluence pages match by link only, since two pages in a space can share a title.
-    const sameDoc = source.uri ? (source.type === "confluence" ? eq(sources.uri, source.uri) : or(eq(sources.uri, source.uri), eq(sources.name, source.name))) : eq(sources.name, source.name);
+    // Confluence pages and web pages match by link only, since two pages can share a title.
+    const sameDoc = source.uri ? (source.type === "confluence" || source.type === "url" ? eq(sources.uri, source.uri) : or(eq(sources.uri, source.uri), eq(sources.name, source.name))) : eq(sources.name, source.name);
     const older = (
       await db
         .select({ id: sources.id })

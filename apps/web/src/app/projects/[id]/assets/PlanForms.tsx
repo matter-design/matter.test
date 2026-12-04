@@ -211,7 +211,7 @@ export function DraftAgain({ projectId, trackId, label, title, version, requirem
  * "Send to Jira": the plan becomes an Epic and each approved test case a Task under it. Asks first, since it writes
  * to the client's board; the Jira project can be changed in the dialog (try a demo project before the real one).
  */
-export function SendToJira({ projectId, trackId, code, name, approved, notApproved, sent, defaultProject, epicKey, disabled, className }: {
+export function SendToJira({ projectId, trackId, code, name, approved, notApproved, sent, defaultProject, defaultAssignee, epicKey, disabled, className }: {
   projectId: string;
   trackId: string;
   code: string;
@@ -221,17 +221,22 @@ export function SendToJira({ projectId, trackId, code, name, approved, notApprov
   /** Approved cases already in Jira (in the project the plan was last sent to). */
   sent: number;
   defaultProject: string;
+  /** Who the last send assigned issues to, if anyone. */
+  defaultAssignee: string;
   epicKey: string | null;
   disabled?: boolean;
   className: string;
 }) {
   const [jiraProject, setJiraProject] = useState(defaultProject);
+  const [assignTo, setAssignTo] = useState(defaultAssignee);
+  const who = assignTo.trim();
   const key = jiraProject.trim().toUpperCase();
   const valid = /^[A-Z][A-Z0-9_]{0,19}$/.test(key);
   const sameProject = !!epicKey && epicKey.startsWith(`${key}-`);
   const updates = sameProject ? sent : 0;
   const creates = approved - updates;
   const inputId = `jira-project-${trackId}`;
+  const assignId = `jira-assign-${trackId}`;
   return (
     <ConfirmAction
       action={sendToJira}
@@ -247,7 +252,8 @@ export function SendToJira({ projectId, trackId, code, name, approved, notApprov
       points={[
         sameProject ? <>The plan&apos;s Epic, <strong>{epicKey}</strong>, is updated.</> : <>An Epic, <strong>{code} {name}: test plan</strong>, is created with the plan&apos;s scope and risk areas.</>,
         creates > 0 && <>{creates} approved {creates === 1 ? "test case becomes a Task" : "test cases become Tasks"} under it, with steps, expected results, the user story, scenario and requirements, and a link back here.</>,
-        updates > 0 && <>{updates} {updates === 1 ? "Task sent before is" : "Tasks sent before are"} updated. Summary, description and priority are replaced with what&apos;s here; statuses, assignees and comments in Jira are left alone.</>,
+        updates > 0 && <>{updates} {updates === 1 ? "Task sent before is" : "Tasks sent before are"} updated. Summary, description and priority are replaced with what&apos;s here; statuses{who ? "" : ", assignees"} and comments in Jira are left alone.</>,
+        who ? <>The Epic and every Task are assigned to <strong>{who}</strong>{updates > 0 || sameProject ? ", including ones sent before" : ""}. If that name matches no one in {valid ? key : "the project"}, or more than one person, nothing is sent.</> : creates > 0 && <>No one is named in Assign to, so new issues go to the Jira project&apos;s default assignee.</>,
         notApproved > 0 && <>{notApproved} {notApproved === 1 ? "test case isn't" : "test cases aren't"} approved yet and {notApproved === 1 ? "stays" : "stay"} out.</>,
         epicKey && !sameProject && valid && <>This plan was last sent to {epicKey.split("-")[0]}. Sending to {key} creates a new Epic and Tasks there; the ones in {epicKey.split("-")[0]} stay as they are.</>,
         <>Labelled <code>mattertest</code> and <code>{code}</code>. No Claude calls, so no cost.</>,
@@ -270,6 +276,22 @@ export function SendToJira({ projectId, trackId, code, name, approved, notApprov
           style={{ maxWidth: 220, textTransform: "uppercase" }}
         />
         <span className="hint small">The letters before the number in an issue key: DEBRA for DEBRA-123.</span>
+      </div>
+      <div className="field">
+        <label htmlFor={assignId}>Assign to (optional)</label>
+        <input
+          id={assignId}
+          name="assignTo"
+          className="input"
+          value={assignTo}
+          onChange={(e) => setAssignTo(e.target.value)}
+          placeholder="Name or email"
+          maxLength={100}
+          autoComplete="off"
+          spellCheck={false}
+          style={{ maxWidth: 320 }}
+        />
+        <span className="hint small">Someone who can be assigned issues in the Jira project. Leave empty to keep assignees as they are.</span>
       </div>
     </ConfirmAction>
   );

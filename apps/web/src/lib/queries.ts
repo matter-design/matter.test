@@ -1,7 +1,7 @@
 import "server-only";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { CheckCategory, Platform } from "@mattertest/core";
-import { checkResults, clients, environments, findings, projects, runs, tasks } from "@mattertest/db";
+import { authProfiles, checkResults, clients, environments, findings, pages, projects, runs, tasks } from "@mattertest/db";
 import { db } from "@/lib/server";
 import { healthScore, type Health } from "@/lib/health";
 
@@ -42,7 +42,7 @@ export async function latestSiteCheck(projectId: string): Promise<RunRow | null>
     .select(runColumns)
     .from(runs)
     .innerJoin(tasks, eq(tasks.id, runs.taskId))
-    .where(and(eq(tasks.projectId, projectId), eq(tasks.kind, "site-check"), eq(runs.status, "done")))
+    .where(and(eq(tasks.projectId, projectId), eq(tasks.kind, "site-check"), eq(runs.status, "done"), isNull(runs.archivedAt)))
     .orderBy(desc(runs.createdAt))
     .limit(1);
   return row ?? null;
@@ -127,8 +127,20 @@ export async function recentActivity(limit = 8, projectId?: string): Promise<Act
     .from(runs)
     .innerJoin(tasks, eq(tasks.id, runs.taskId))
     .innerJoin(projects, eq(projects.id, tasks.projectId))
-    .where(projectId ? eq(projects.id, projectId) : undefined)
+    .where(and(isNull(runs.archivedAt), projectId ? eq(projects.id, projectId) : undefined))
     .orderBy(desc(runs.createdAt))
+    .limit(limit);
+}
+
+/** Archived runs for a project, newest archived first, for the "Show archived" toggle. */
+export async function archivedActivity(projectId: string, limit = 50): Promise<ActivityRow[]> {
+  return db
+    .select({ ...runColumns, projectId: projects.id, projectName: projects.name })
+    .from(runs)
+    .innerJoin(tasks, eq(tasks.id, runs.taskId))
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(and(eq(projects.id, projectId), isNotNull(runs.archivedAt)))
+    .orderBy(desc(runs.archivedAt))
     .limit(limit);
 }
 
@@ -147,4 +159,53 @@ export function hostOf(url: string): string {
   } catch {
     return url;
   }
+}
+
+export type ActiveJob = { id: string; projectId: string; projectName: string; title: string; kind: string; status: string; startedAt: Date | null; finishedAt: Date | null; progress: unknown };
+
+/** Jobs queued or running in any project, and ones that finished in the last two minutes (so the sidebar can say so). */
+export async function activeJobs(): Promise<ActiveJob[]> {
+  return db
+    .select({
+      id: runs.id,
+      projectId: projects.id,
+      projectName: projects.name,
+      title: tasks.title,
+      kind: tasks.kind,
+      status: runs.status,
+      startedAt: runs.startedAt,
+      finishedAt: runs.finishedAt,
+      progress: sql<unknown>`${runs.summary}->'progress'`,
+    })
+    .from(runs)
+    .innerJoin(tasks, eq(tasks.id, runs.taskId))
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(sql`${runs.status} in ('queued', 'running') or ${runs.finishedAt} > now() - interval '2 minutes'`)
+    .orderBy(runs.createdAt)
+    .limit(20);
+}
+
+export type CrawledPageRow = { url: string; status: number | null; depth: number; finalUrl: string | null; redirectStatus: number | null };
+/** Every page a run's crawl visited, for showing what was checked and for the "add from the last crawl" picker. */
+export async function crawledPages(runId: string): Promise<CrawledPageRow[]> {
+  const rows = await db
+    .select({ url: pages.url, status: pages.status, depth: pages.depth, meta: pages.meta })
+    .from(pages)
+    .where(eq(pages.runId, runId))
+    .orderBy(pages.depth, pages.url);
+  return rows.map((r) => {
+    const m = (r.meta ?? {}) as { finalUrl?: string; redirectStatus?: number };
+    return { url: r.url, status: r.status, depth: r.depth, finalUrl: m.finalUrl ?? null, redirectStatus: m.redirectStatus ?? null };
+  });
+}
+
+export type EnvAuthRow = { id: string; name: string; capturedAt: Date | null };
+/** Each environment of a project with whether it has a saved signed-in session (for the Authentication panel). */
+export async function environmentAuth(projectId: string): Promise<EnvAuthRow[]> {
+  return db
+    .select({ id: environments.id, name: environments.name, capturedAt: authProfiles.capturedAt })
+    .from(environments)
+    .leftJoin(authProfiles, eq(authProfiles.id, environments.authProfileId))
+    .where(eq(environments.projectId, projectId))
+    .orderBy(environments.createdAt);
 }

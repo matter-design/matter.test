@@ -40,6 +40,9 @@ const PAGES: Record<string, { status?: number; headers?: Record<string, string>;
   "/agents": { headers: { "content-type": "text/markdown" }, body: "# Notes for agents" },
   // Always rate-limited: must be reported as unverified, not broken.
   "/img/busy.png": { status: 429, headers: { "retry-after": "0" }, body: "" },
+  // Not linked from anywhere: found as BigCommerce's usual cart address. Checkout with an empty cart goes back to it.
+  "/cart.php": { body: `<html lang="en"><head><title>Cart | Fixture</title></head><body><h1>Your cart</h1></body></html>` },
+  "/checkout": { status: 302, headers: { location: "/cart.php" }, body: "" },
   "/robots.txt": { headers: { "content-type": "text/plain" }, body: "User-agent: *\nDisallow: /cart\n" },
 };
 
@@ -75,16 +78,48 @@ afterAll(async () => {
 });
 
 describe("runSiteCheck against the fixture site", () => {
-  it("tests only pagesPerTemplate pages of each type for SEO and security", async () => {
-    const result = await runSiteCheck(browser, { baseUrl: `${base}/`, categories: ["seo", "security"], maxPages: 20, concurrency: 2, delayMs: 0, pagesPerTemplate: 1 });
-    // Two product pages were crawled, but only one of them is tested.
-    expect(result.templates.pdp).toBe(2);
-    const pdpUrls = (cat: string) => new Set(result.findings.filter((f) => f.category === cat && /\/(products\/tent|orbit-terrarium\/)$/.test(f.url)).map((f) => f.url));
-    expect(pdpUrls("security").size).toBe(1);
-    expect(pdpUrls("seo").size).toBeLessThanOrEqual(1);
-    // Home is always included for security headers.
-    expect(result.findings.some((f) => f.category === "security" && new URL(f.url).pathname === "/")).toBe(true);
-    }, 60_000);
+  it("checks SEO on every page and, with nothing added, only the homepage for the key-page checks", async () => {
+    const result = await runSiteCheck(browser, { baseUrl: `${base}/`, categories: ["seo", "security"], maxPages: 20, concurrency: 2, delayMs: 0 });
+    const path = (u: string) => new URL(u).pathname;
+    // SEO covers both product pages; security only one of them.
+    expect(result.findings.some((f) => f.category === "seo" && path(f.url) === "/orbit-terrarium/")).toBe(true);
+    expect(result.findings.some((f) => f.category === "seo" && path(f.url) === "/products/tent")).toBe(true);
+    const sec = new Set(result.findings.filter((f) => f.category === "security" && f.rule !== "security.exposed-file").map((f) => path(f.url)));
+    expect(sec.has("/")).toBe(true);
+    expect(sec.has("/products/tent")).toBe(false);
+    expect(sec.has("/cart.php")).toBe(false);
+
+    // Only the homepage is a key page now; nothing is auto-found or suggested.
+    const kp = Object.fromEntries(result.keyPages.map((k) => [k.id, k]));
+    expect(result.keyPages.map((k) => k.id)).toEqual(["home"]);
+    expect(kp.home).toMatchObject({ source: "crawl", url: `${base}/` });
+    expect(result.suggestedPages).toEqual([]);
+    // No usual-page auto-discovery, so no "key page missing" notes.
+    expect(result.findings.filter((f) => f.rule === "crawl.key-page-missing")).toEqual([]);
+  }, 60_000);
+
+  it("tests the homepage plus the added pages, and no longer suggests the usual ones", async () => {
+    const result = await runSiteCheck(browser, {
+      baseUrl: `${base}/`,
+      categories: ["security"],
+      maxPages: 20,
+      concurrency: 2,
+      delayMs: 0,
+      addedPages: [{ label: "Tent", path: "/products/tent" }, { label: "Cart", path: `${base}/cart.php` }, { label: "Old page", path: "/gone" }],
+    });
+    const path = (u: string) => new URL(u).pathname;
+    const sec = new Set(result.findings.filter((f) => f.category === "security" && f.rule !== "security.exposed-file").map((f) => path(f.url)));
+    expect(sec.has("/products/tent")).toBe(true);
+    expect(sec.has("/cart.php")).toBe(true);
+    expect(sec.has("/category/tents/")).toBe(false);
+    // The homepage is always a key page, then the added pages in order.
+    expect(result.keyPages.map((k) => [k.label, k.source, k.status])).toEqual([["Homepage", "crawl", 200], ["Tent", "setting", 200], ["Cart", "setting", 200], ["Old page", "setting", 404]]);
+    // An added page that doesn't load is reported.
+    const missing = result.findings.filter((f) => f.rule === "crawl.key-page-missing");
+    expect(missing.map((f) => f.title)).toEqual(["Old page didn't load"]);
+    // Nothing is suggested any more; the project defines the list.
+    expect(result.suggestedPages).toEqual([]);
+  }, 60_000);
 
   it("crawls, detects the platform and reports the planted problems", async () => {
     const result = await runSiteCheck(browser, {
@@ -141,7 +176,7 @@ describe("runSiteCheck against the fixture site", () => {
     expect(home.interaction!.latency).toBeGreaterThanOrEqual(250);
     expect(rules).toContain("perf.interaction-needs-improvement");
     expect(nonGetRequests).toEqual([]);
-    expect(result.perf.map((m) => m.template)).toEqual(expect.arrayContaining(["home", "pdp", "plp"]));
+    expect(result.perf.map((m) => m.template)).toEqual(["home"]);
 
     const btn = result.findings.find((f) => f.rule === "axe.button-name")!;
     expect(btn.wcag).toBe("4.1.2");
@@ -150,7 +185,8 @@ describe("runSiteCheck against the fixture site", () => {
 
   it("falls back to in-browser measurement when Lighthouse is off", async () => {
     const result = await runSiteCheck(browser, { baseUrl: `${base}/`, categories: ["performance"], maxPages: 1, delayMs: 0, perfEngine: "browser", perfThrottle: "none", perfInteraction: false });
-    expect(result.perf).toHaveLength(1);
+    // Only the homepage is a key page now (no usual-page auto-discovery).
+    expect(result.perf.map((m) => m.template)).toEqual(["home"]);
     expect(result.perf[0]).toMatchObject({ engine: "browser", score: null, interaction: null, template: "home" });
     expect(result.perf[0]!.fcp).toBeGreaterThan(0);
   }, 60_000);

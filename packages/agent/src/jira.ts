@@ -100,8 +100,36 @@ export async function jiraProjectMeta(cfg: JiraConfig, projectKey: string, f: Fe
   return { key: project.key, name: project.name, epicTypeId: epic?.id ?? null, taskTypeId: task.id, priorities };
 }
 
-/** Fields for a new or updated issue. Labels are only ever added, so ones the team adds in Jira stay. */
-export type JiraIssueInput = { summary: string; description: AdfDoc; labels: string[]; priorityId?: string; parentKey?: string };
+/** Someone issues can be assigned to in a project. */
+export type JiraAssignee = { accountId: string; displayName: string };
+
+/**
+ * Find who "Charles", "Charles Cruz" or "charles@…" is among the people who can be assigned issues in a project. An
+ * exact name or email wins; otherwise the search must match exactly one person.
+ */
+export async function findAssignee(cfg: JiraConfig, projectKey: string, query: string, f: Fetch = fetch): Promise<JiraAssignee> {
+  const q = query.trim();
+  const users = (await call<{ accountId: string; displayName: string; emailAddress?: string; active?: boolean; accountType?: string }[]>(
+    cfg,
+    f,
+    "GET",
+    `/rest/api/3/user/assignable/search?project=${encodeURIComponent(projectKey)}&query=${encodeURIComponent(q)}&maxResults=50`,
+    `who can be assigned issues in ${projectKey}`,
+  ))!.filter((u) => u.active !== false && (u.accountType ?? "atlassian") === "atlassian");
+  const lower = q.toLowerCase();
+  const exact = users.filter((u) => u.displayName.toLowerCase() === lower || u.emailAddress?.toLowerCase() === lower);
+  const pick = exact.length === 1 ? exact : users;
+  if (pick.length === 1) return { accountId: pick[0]!.accountId, displayName: pick[0]!.displayName };
+  if (!pick.length) throw new JiraError(`No one matching "${q}" can be assigned issues in ${projectKey}. Check the name, or leave Assign to empty.`);
+  const names = pick.slice(0, 5).map((u) => u.displayName).join(", ");
+  throw new JiraError(`"${q}" matches ${pick.length} people who can be assigned issues in ${projectKey} (${names}${pick.length > 5 ? "…" : ""}). Use the full name or email.`);
+}
+
+/**
+ * Fields for a new or updated issue. Labels are only ever added, so ones the team adds in Jira stay. The assignee is
+ * only set when one is given; otherwise new issues get the project's default and existing ones keep theirs.
+ */
+export type JiraIssueInput = { summary: string; description: AdfDoc; labels: string[]; priorityId?: string; parentKey?: string; assigneeId?: string };
 
 const MAX_SUMMARY = 250;
 const clip = (s: string) => (s.length > MAX_SUMMARY ? `${s.slice(0, MAX_SUMMARY - 1)}…` : s);
@@ -115,6 +143,7 @@ function createFields(projectKey: string, typeId: string, x: JiraIssueInput) {
     labels: x.labels,
     ...(x.priorityId ? { priority: { id: x.priorityId } } : {}),
     ...(x.parentKey ? { parent: { key: x.parentKey } } : {}),
+    ...(x.assigneeId ? { assignee: { accountId: x.assigneeId } } : {}),
   };
 }
 
@@ -156,7 +185,7 @@ export async function createIssue(cfg: JiraConfig, projectKey: string, typeId: s
   return res.key;
 }
 
-/** Update an issue sent before: summary, description, priority and parent; labels are added. False if it's gone. */
+/** Update an issue sent before: summary, description, priority, parent and (if given) assignee; labels are added. False if it's gone. */
 export async function updateIssue(cfg: JiraConfig, key: string, x: JiraIssueInput, f: Fetch = fetch): Promise<boolean> {
   const res = await call(
     cfg,
@@ -170,6 +199,7 @@ export async function updateIssue(cfg: JiraConfig, key: string, x: JiraIssueInpu
         description: x.description,
         ...(x.priorityId ? { priority: { id: x.priorityId } } : {}),
         ...(x.parentKey ? { parent: { key: x.parentKey } } : {}),
+        ...(x.assigneeId ? { assignee: { accountId: x.assigneeId } } : {}),
       },
       update: { labels: x.labels.map((l) => ({ add: l })) },
     },
@@ -280,5 +310,37 @@ export function caseDescription(c: JiraCaseInput): AdfDoc {
     heading("Steps"),
     table(["#", "Action", "Expected result"], c.steps.map((st, i) => [[txt(String(i + 1))], lines(st.action), lines(st.expected)])),
     footer(c.url),
+  ]);
+}
+
+
+/** One finding row for a Jira category ticket. */
+export type JiraFindingItem = { title: string; severity: string; pageUrl: string; occurrences: number };
+export type JiraFindingGroup = { categoryLabel: string; appUrl: string; findings: JiraFindingItem[] };
+
+/** Description for a per-category findings Task: a one-line summary and a table of the issues. */
+export function findingsDescription(g: JiraFindingGroup): AdfDoc {
+  const path = (u: string) => { try { return new URL(u).pathname || u; } catch { return u; } };
+  const rows = g.findings.slice(0, 100).map((x) => [
+    [txt(x.severity)],
+    [txt(x.title)],
+    [x.pageUrl ? link(path(x.pageUrl), x.pageUrl) : txt("\u2014")],
+    [txt(String(x.occurrences))],
+  ]);
+  return doc([
+    para(strong(`${g.categoryLabel}: ${g.findings.length} open issue${g.findings.length === 1 ? "" : "s"} from the latest website check.`)),
+    table(["Severity", "Issue", "Page", "Seen"], rows),
+    g.findings.length > 100 ? para(txt(`Showing the first 100 of ${g.findings.length}.`)) : null,
+    footer(g.appUrl),
+  ]);
+}
+
+/** Epic description for a site-check export: totals and a Task-per-category list. */
+export function siteCheckEpicDescription(e: { url: string; groups: { label: string; count: number }[] }): AdfDoc {
+  const total = e.groups.reduce((n, g) => n + g.count, 0);
+  return doc([
+    para(strong(`${total} open issue${total === 1 ? "" : "s"} from this website check, as a Task per category below.`)),
+    bullets(e.groups.map((g) => txt(`${g.label}: ${g.count}`))),
+    footer(e.url),
   ]);
 }

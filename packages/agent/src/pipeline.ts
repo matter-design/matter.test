@@ -2,6 +2,7 @@ import type { SourceType } from "@mattertest/core";
 import { chunkBlocks, chunkCues, type Chunk } from "./chunk";
 import { LoomTranscriptUnavailable, fetchLoomTranscript, type LoomVideo } from "./loom";
 import { parseDocx, parseHtml, parseMarkdown, parsePdf, parseTranscript } from "./parse";
+import { fetchWebPage, type HostCheck } from "./web";
 import { EXTRACT_SYSTEM, PLAN_SYSTEM, extractUser, planUser, topUpUser, type KeptWork, type Passage, type PlanRequirement } from "./prompts";
 import { Extraction, PlanDraft, ScenarioTopUp, coverageGaps, criticalKeys, resolveExtraction, resolvePlan, resolveScenarios, storyGaps, type ChunkRefs, type CoverageGap } from "./schemas";
 import { addUsage, type StructuredModel } from "./claude";
@@ -10,8 +11,10 @@ export type ReadInput = {
   type: SourceType;
   /** The uploaded file; for a Loom source a transcript the team attached; for a Confluence page its saved HTML. */
   file?: Buffer;
-  /** Loom share link. */
+  /** Loom share link, or a web page's link. */
   link?: string | null;
+  /** Checks a web page's host before it's fetched (tests pass their own; the default refuses non-public addresses). */
+  checkHost?: HostCheck;
 };
 
 export type ReadResult = {
@@ -75,6 +78,14 @@ export async function readSource(input: ReadInput, f: typeof fetch = fetch): Pro
         }
       }
       meta.durationSec ??= durationOf(chunks);
+      break;
+    }
+    case "url": {
+      if (!input.link) throw new Error("Web page source has no link");
+      const page = await fetchWebPage(input.link, f, input.checkHost);
+      chunks = chunkBlocks(page.blocks);
+      if (page.title) meta.title = page.title;
+      if (page.pages) meta.pages = page.pages;
       break;
     }
     default:

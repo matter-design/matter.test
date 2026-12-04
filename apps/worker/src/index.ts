@@ -2,14 +2,14 @@ import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { eq } from "drizzle-orm";
 import { chromium } from "playwright";
-import { ConfluenceJob, IngestJob, JiraExportJob, PlanJob, QUEUES, SiteCheckJob, TrackJob } from "@mattertest/core";
+import { ConfluenceJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SiteCheckJob, TrackJob } from "@mattertest/core";
 import { claudeModel, confluenceConfigFromEnv, embedderFromEnv, jiraConfigFromEnv } from "@mattertest/agent";
-import { runSiteCheck } from "@mattertest/checks";
-import { createDb, runs, tasks } from "@mattertest/db";
+import { runSiteCheck, type SiteCheckStep } from "@mattertest/checks";
+import { authProfiles, createDb, decryptSecret, environments, runs, tasks } from "@mattertest/db";
 import { dbBaselineStore } from "./baselines";
 import { persistSiteCheck } from "./persist";
-import { runConfluence, runIngest, runPlan, runTrack, type AgentDeps } from "./agent";
-import { runJiraExport } from "./jira";
+import { progress, runConfluence, runIngest, runPlan, runTrack, type AgentDeps } from "./agent";
+import { runJiraExport, runJiraFindingsExport } from "./jira";
 
 const db = createDb();
 // Workers need maxRetriesPerRequest: null for blocking commands.
@@ -22,21 +22,50 @@ const siteCheckWorker = new Worker(
     const data = SiteCheckJob.parse(job.data);
     await db.update(runs).set({ status: "running", startedAt: new Date() }).where(eq(runs.id, data.runId));
     await db.update(tasks).set({ status: "running" }).where(eq(tasks.id, data.taskId));
+    // Progress for the bar on the project page: in order, and at most about once a second unless the step changes.
+    let saving: Promise<unknown> = Promise.resolve();
+    let lastAt = 0;
+    let lastStep = "";
+    const report = (s: SiteCheckStep, force = false) => {
+      const kind = s.label.split(":")[0]!;
+      if (!force && kind === lastStep && Date.now() - lastAt < 1000) return;
+      lastAt = Date.now();
+      lastStep = kind;
+      saving = saving.then(() => progress(db, data.runId, s)).catch(() => undefined);
+    };
+    // Load the environment's saved session when the run asked to crawl signed in.
+    let storageState: import("playwright").BrowserContextOptions["storageState"];
+    if (data.loggedIn) {
+      const [env] = await db.select({ authProfileId: environments.authProfileId }).from(environments).where(eq(environments.id, data.environmentId));
+      if (env?.authProfileId) {
+        const [ap] = await db.select().from(authProfiles).where(eq(authProfiles.id, env.authProfileId));
+        if (ap?.sessionCipher) {
+          try { storageState = JSON.parse(decryptSecret(ap.sessionCipher)); }
+          catch (e) { void job.log(`auth session unavailable, crawling logged out: ${(e as Error).message}`); }
+        }
+      }
+    }
     try {
       const result = await runSiteCheck(browser, {
         baseUrl: data.baseUrl,
         categories: data.categories,
         maxPages: data.maxPages,
+        addedPages: data.addedPages,
+        storageState,
         concurrency: Number(process.env.CRAWL_CONCURRENCY ?? 4),
         delayMs: Number(process.env.CRAWL_DELAY_MS ?? 250),
         userAgent: process.env.CRAWL_USER_AGENT,
         visual: { store: dbBaselineStore(db, data.environmentId, data.runId) },
         onProgress: (msg) => void job.log(msg),
+        onStep: (s) => report(s),
       });
+      report({ label: "Saving the results", done: 0.98, total: 1, stepWeight: 0.02, expectSec: 5 }, true);
+      await saving;
       await persistSiteCheck(db, data.runId, result);
       await db.update(tasks).set({ status: "done" }).where(eq(tasks.id, data.taskId));
       return { pages: result.pages.length, findings: result.findings.length };
     } catch (e) {
+      await saving;
       await db.update(runs).set({ status: "failed", finishedAt: new Date(), summary: { error: (e as Error).message } }).where(eq(runs.id, data.runId));
       await db.update(tasks).set({ status: "failed" }).where(eq(tasks.id, data.taskId));
       throw e;
@@ -81,6 +110,7 @@ const jiraWorker = new Worker(
   QUEUES.jira,
   async (job) => {
     if (job.name === "export") return runJiraExport(db, JiraExportJob.parse(job.data), { jira, log: (m) => void job.log(m) });
+    if (job.name === "findings") return runJiraFindingsExport(db, JiraFindingsJob.parse(job.data), { jira, log: (m) => void job.log(m), appUrl: process.env.APP_URL });
     throw new Error(`Unknown Jira job ${job.name}`);
   },
   { connection, concurrency: 1 },

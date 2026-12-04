@@ -86,6 +86,10 @@ export const SiteCheckJob = z.object({
   baseUrl: z.string().url(),
   categories: z.array(z.enum(CHECK_CATEGORIES)).default([...CHECK_CATEGORIES]),
   maxPages: z.number().int().positive().max(5000).default(200),
+  /** Pages the project added to test (label and path). None: the usual pages are found from the crawl. */
+  addedPages: z.array(z.object({ label: z.string().max(100), path: z.string().max(2000) })).max(30).default([]),
+  /** Crawl and check as a signed-in user, using the environment's auth profile session. */
+  loggedIn: z.boolean().default(false),
 });
 export type SiteCheckJob = z.infer<typeof SiteCheckJob>;
 
@@ -115,7 +119,7 @@ export const QUEUES = {
 } as const;
 
 /** Kinds of client material a project can ingest. */
-export const SOURCE_TYPES = ["pdf", "docx", "md", "transcript", "loom", "confluence"] as const;
+export const SOURCE_TYPES = ["pdf", "docx", "md", "transcript", "loom", "confluence", "url"] as const;
 export type SourceType = (typeof SOURCE_TYPES)[number];
 
 /** Where an ingested source is in its life. */
@@ -150,6 +154,43 @@ export function loomVideoId(link: string): string | null {
   if (u.hostname !== "loom.com" && u.hostname !== "www.loom.com") return null;
   const m = u.pathname.match(/^\/(?:share|embed)\/(?:[^/]*-)?([0-9a-f]{32})\/?$/i);
   return m ? m[1]!.toLowerCase() : null;
+}
+
+/** A literal address that isn't on the public internet: loopback, private, link-local, carrier-grade NAT, unique local. */
+export function isPrivateAddress(host: string): boolean {
+  const h = host.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const [a, b] = [Number(v4[1]), Number(v4[2])];
+    return a === 0 || a === 10 || a === 127 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || a >= 224;
+  }
+  if (h.includes(":")) {
+    const mapped = h.match(/^::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    if (mapped) return isPrivateAddress(mapped[1]!);
+    return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h);
+  }
+  return false;
+}
+
+/**
+ * A web page link for an "Other link" source, tidied (no #fragment), or an error to show. Loom and Confluence links
+ * are pointed at their own source types, which read them properly; addresses that aren't public are refused.
+ */
+export function webLink(input: string): { url: string } | { error: string } {
+  let u: URL;
+  try {
+    u = new URL(input.trim());
+  } catch {
+    return { error: "Paste the page's full link, starting with https://" };
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return { error: "Paste the page's full link, starting with https://" };
+  if (u.username || u.password) return { error: "Leave the user name and password out of the link." };
+  if (isPrivateAddress(u.hostname)) return { error: "That address isn't on the public internet, so it can't be read." };
+  if (loomVideoId(u.toString())) return { error: "That's a Loom video. Choose Loom video as the source type." };
+  if (/\.atlassian\.net$/i.test(u.hostname) && u.pathname.startsWith("/wiki")) return { error: "That's a Confluence page. Choose Confluence page as the source type." };
+  u.hash = "";
+  return { url: u.toString() };
 }
 
 /** A Loom share link at a point in the video (`?t=` seconds), for "traced to source" links. */
@@ -260,14 +301,25 @@ export const JiraExportJob = z.object({
   projectId: z.string().uuid(),
   trackId: z.string().uuid(),
   jiraProject: z.string().regex(JIRA_KEY_RE),
+  /** Who to assign the Epic and Tasks to (a name or email, looked up in the Jira project); left alone when empty. */
+  assignTo: z.string().trim().max(100).optional(),
   requestedBy: z.string().optional(),
 });
 export type JiraExportJob = z.infer<typeof JiraExportJob>;
 
-/** A test plan's code: TP01, TP02… */
-export const planCode = (planNumber: number) => `TP${String(planNumber).padStart(2, "0")}`;
-/** An item's ID as shown: its key within the test plan, prefixed with the plan's code (TP01-REQ-01, TP02-TC-004). */
-export const planKey = (planNumber: number, key: string) => `${planCode(planNumber)}-${key}`;
+/** Export a site-check run's open findings to Jira as one Task per category. */
+export const JiraFindingsJob = z.object({
+  taskId: z.string().uuid(),
+  runId: z.string().uuid(),
+  projectId: z.string().uuid(),
+  siteRunId: z.string().uuid(),
+  jiraProject: z.string().regex(JIRA_KEY_RE),
+  categories: z.array(z.enum(CHECK_CATEGORIES)).default([]),
+  requestedBy: z.string().optional(),
+});
+export type JiraFindingsJob = z.infer<typeof JiraFindingsJob>;
+
+export { KEY_PAGES, KEY_PAGE_IDS, MAX_ADDED_PAGES, keyPagePath, planCode, planKey, type AddedPage, type KeyPageId } from "./keys";
 
 /**
  * Job: start a new test plan. Its sources (already read) are extracted again for its focus, giving the plan its own

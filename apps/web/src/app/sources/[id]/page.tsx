@@ -45,6 +45,7 @@ export default async function SourceView({ params, searchParams }: { params: Pro
         </div>
         <div className="row">
           {source.type === "loom" && source.uri && <a className="btn btn-outline" href={source.uri} target="_blank" rel="noreferrer">Open in Loom</a>}
+          {source.type === "url" && source.uri && <a className="btn btn-outline" href={source.uri} target="_blank" rel="noreferrer">Open page</a>}
           {source.type === "confluence" && source.uri && <a className="btn btn-outline" href={m.confluence?.webUrl ?? source.uri} target="_blank" rel="noreferrer">Open in Confluence</a>}
           {source.fileUri && <a className="btn btn-outline" href={`/sources/${source.id}/file`}>Download {source.type === "loom" ? "transcript" : source.type === "confluence" ? "page as read (HTML)" : "original"}</a>}
         </div>

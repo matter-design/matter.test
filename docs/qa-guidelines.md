@@ -30,6 +30,7 @@ Everything below is a starting point: change, add or delete freely. Lines inside
 - Have cases for guest and logged in user flow if applicable.
 - Include URL of the page being tested or verified.
 - Include Figma design URL when including design verification.
+- Include B2C and B2B cases if such requirements are found in the source.
 
 ## Test data
 

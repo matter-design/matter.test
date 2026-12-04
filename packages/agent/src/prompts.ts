@@ -68,6 +68,7 @@ const KIND: Record<string, string> = {
   transcript: "video or meeting transcript",
   loom: "Loom video transcript",
   confluence: "Confluence page",
+  url: "web page",
 };
 
 /** The team's standing instructions, fenced so they read as the team's words and not as source material. */

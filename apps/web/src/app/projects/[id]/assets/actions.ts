@@ -7,7 +7,7 @@ import { and, desc, eq, inArray, ne, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import { AGENT_INSTRUCTIONS_MAX, AGENT_NOTE_MAX, JIRA_KEY_RE, MAX_UPLOAD_BYTES, PLAN_FOCUS_MAX, PLAN_NAME_MAX, UPLOAD_TYPES, artefactPath, confluencePageRef, confluencePageUrl, loomVideoId, type SourceType } from "@mattertest/core";
+import { AGENT_INSTRUCTIONS_MAX, AGENT_NOTE_MAX, JIRA_KEY_RE, MAX_UPLOAD_BYTES, PLAN_FOCUS_MAX, PLAN_NAME_MAX, UPLOAD_TYPES, artefactPath, confluencePageRef, confluencePageUrl, loomVideoId, webLink, type SourceType } from "@mattertest/core";
 import { clientQuestions, planTracks, projects, requirements, runs, scenarios, sources, tasks, testCases, testPlans, userStories } from "@mattertest/db";
 import { requireUser } from "@/lib/auth";
 import { agentQueue, db, jiraQueue } from "@/lib/server";
@@ -155,6 +155,39 @@ export async function addLoomSource(_prev: FormState, formData: FormData): Promi
   }
   revalidate(projectId);
   return { ok: "Added the Loom video. Reading its transcript now." };
+}
+
+/** Add a public web page or shared Google Doc by its link. The worker fetches and reads it. */
+export async function addWebLink(_prev: FormState, formData: FormData): Promise<FormState> {
+  const user = await requireUser();
+  const projectId = Uuid.parse(formData.get("projectId"));
+  if (!(await projectExists(projectId))) return { error: "Project not found." };
+  const link = webLink(String(formData.get("link") ?? ""));
+  if ("error" in link) return link;
+  const given = readNote(formData);
+  if ("error" in given) return given;
+  const uri = link.url;
+  const [same] = await db
+    .select({ id: sources.id })
+    .from(sources)
+    .where(and(eq(sources.projectId, projectId), eq(sources.uri, uri), inArray(sources.status, ["queued", "ingesting", "ready"])));
+  if (same) return { error: "This link is already a source. Use Read again on it to pick up changes." };
+  const version = await nextVersion(projectId, { uri });
+  const u = new URL(uri);
+  const name = `${u.hostname.replace(/^www\./, "")}${u.pathname === "/" ? "" : u.pathname}`.slice(0, 200);
+  const note = given.note ?? (version > 1 ? await previousNote(projectId, { uri }) : undefined);
+  const [source] = await db
+    .insert(sources)
+    .values({ projectId, type: "url", name, uri, contentHash: createHash("sha256").update(`url:${uri}`).digest("hex"), version, meta: note ? { note } : {}, createdBy: user.email })
+    .returning();
+  try {
+    await queueIngest(projectId, source!.id, `Read ${name}`, user.email);
+  } catch (e) {
+    revalidate(projectId);
+    return { error: (e as Error).message };
+  }
+  revalidate(projectId);
+  return { ok: "Added the link. Reading the page now." };
 }
 
 /** Queue a Confluence job (add a page, or re-check the project's pages). If the queue is down, the run is marked failed. */
@@ -461,6 +494,7 @@ export async function sendToJira(formData: FormData) {
   const trackId = Uuid.parse(formData.get("trackId"));
   const jiraProject = String(formData.get("jiraProject") ?? "").trim().toUpperCase();
   if (!JIRA_KEY_RE.test(jiraProject)) return;
+  const assignTo = String(formData.get("assignTo") ?? "").trim().slice(0, 100) || undefined;
   const [track] = await db.select().from(planTracks).where(and(eq(planTracks.id, trackId), eq(planTracks.projectId, projectId)));
   if (!track) return;
   // One send at a time per plan, so a double click doesn't make two sets of issues.
@@ -470,10 +504,10 @@ export async function sendToJira(formData: FormData) {
     .innerJoin(tasks, eq(tasks.id, runs.taskId))
     .where(and(eq(tasks.projectId, projectId), eq(tasks.kind, "export"), inArray(runs.status, ["queued", "running"]), sql`${tasks.params}->>'trackId' = ${trackId}`));
   if (sending?.n) return;
-  const [task] = await db.insert(tasks).values({ projectId, kind: "export", trigger: "manual", title: `Send to Jira ${jiraProject}: ${track.name}`, params: { trackId, jiraProject, requestedBy: user.email } }).returning();
+  const [task] = await db.insert(tasks).values({ projectId, kind: "export", trigger: "manual", title: `Send to Jira ${jiraProject}: ${track.name}`, params: { trackId, jiraProject, ...(assignTo ? { assignTo } : {}), requestedBy: user.email } }).returning();
   const [run] = await db.insert(runs).values({ taskId: task!.id }).returning();
   try {
-    await jiraQueue().add("export", { taskId: task!.id, runId: run!.id, projectId, trackId, jiraProject, requestedBy: user.email });
+    await jiraQueue().add("export", { taskId: task!.id, runId: run!.id, projectId, trackId, jiraProject, assignTo, requestedBy: user.email });
   } catch {
     await db.update(runs).set({ status: "failed", finishedAt: new Date(), summary: { error: "Could not reach the job queue (is Redis running?)" } }).where(eq(runs.id, run!.id));
     await db.update(tasks).set({ status: "failed" }).where(eq(tasks.id, task!.id));

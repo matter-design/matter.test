@@ -14,6 +14,7 @@ import {
 } from "drizzle-orm/pg-core";
 import {
   type ChunkLocator,
+  type AddedPage,
   CHECK_CATEGORIES,
   FINDING_STATES,
   PLATFORMS,
@@ -51,6 +52,8 @@ export const projects = pgTable("projects", {
   slackChannel: text("slack_channel"),
   /** Most pages a site check crawls. Set per project. */
   crawlMaxPages: integer("crawl_max_pages").notNull().default(200),
+  /** Pages accessibility, speed, security and screenshots test. None: the usual pages are found from the crawl. */
+  addedPages: jsonb("added_pages").$type<AddedPage[]>().notNull().default([]),
   /** The team's standing instructions to the agent when it reads sources and drafts plans (focus, scope, priorities). */
   agentInstructions: text("agent_instructions"),
   status: text("status").notNull().default("onboarding"),
@@ -63,6 +66,10 @@ export const authProfiles = pgTable("auth_profiles", {
   projectId: uuid("project_id").notNull().references(() => projects.id),
   type: text("type").notNull(), // none | basic | storage-state | storefront-password | test-account
   secretRef: text("secret_ref"),
+  label: text("label"),
+  /** Encrypted Playwright storageState (cookies + localStorage) for a signed-in crawl. */
+  sessionCipher: text("session_cipher"),
+  capturedAt: timestamp("captured_at", { withTimezone: true }),
   createdAt: created(),
 });
 
@@ -112,9 +119,9 @@ export const sources = pgTable(
   {
     id: id(),
     projectId: uuid("project_id").notNull().references(() => projects.id),
-    type: text("type").notNull(), // SOURCE_TYPES: pdf | docx | md | transcript | loom | confluence (later: jira-epic | figma | url)
+    type: text("type").notNull(), // SOURCE_TYPES: pdf | docx | md | transcript | loom | confluence | url (later: jira-epic | figma)
     name: text("name").notNull(),
-    /** The original link (Loom share URL, Confluence page URL); null for uploads. */
+    /** The original link (Loom share URL, Confluence page URL, web page); null for uploads. */
     uri: text("uri"),
     /** Stored file under the artefact folder: the upload, a transcript attached to a Loom source, or a Confluence page's HTML as read. */
     fileUri: text("file_uri"),
@@ -348,6 +355,7 @@ export const runs = pgTable("runs", {
   inputTokens: integer("input_tokens").notNull().default(0),
   outputTokens: integer("output_tokens").notNull().default(0),
   agentTraceRef: text("agent_trace_ref"),
+  archivedAt: timestamp("archived_at", { withTimezone: true }),
   createdAt: created(),
 });
 

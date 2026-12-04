@@ -4,28 +4,39 @@ import { and, eq, inArray } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { z } from "zod";
-import type { CheckCategory, Platform } from "@mattertest/core";
+import { JIRA_KEY_RE, type CheckCategory, type Platform } from "@mattertest/core";
 import { MAX_ADDED_PAGES, keyPagePath, type AddedPage } from "@mattertest/core/keys";
 import { detectPlatform } from "@mattertest/checks/platform";
-import { authProfiles, baselines, clientQuestions, clients, environments, findings, healEvents, planTracks, projects, requirements, runs, sources, tasks, testPlans } from "@mattertest/db";
+import { authProfiles, baselines, clientQuestions, clients, encryptSecret, environments, findings, hasAppSecret, healEvents, planTracks, projects, requirements, runs, sources, tasks, testPlans } from "@mattertest/db";
 import { requireUser } from "@/lib/auth";
 import { CRAWL_PAGES, ENVIRONMENT_NAMES } from "@/lib/environments";
-import { db, siteCheckQueue } from "@/lib/server";
+import { db, jiraQueue, siteCheckQueue } from "@/lib/server";
 
 /** What "Start check" runs. Stored on the task so the report knows which areas were covered. */
 const CATEGORIES: CheckCategory[] = ["crawl", "links", "seo", "security", "accessibility", "performance", "platform", "visual"];
+/** Always part of a manual run: cheap, cover every crawled page, and share the one crawl the others reuse. */
+const ALWAYS_CATEGORIES: CheckCategory[] = ["crawl", "links", "seo", "platform"];
+/** Opt-in per run from the Run modal: the slower, key-page checks. */
+const OPTIONAL_CATEGORIES: CheckCategory[] = ["performance", "accessibility", "security", "visual"];
 
 type Env = typeof environments.$inferSelect;
 
+/** A run's title, shown as its label and used as the Jira Epic name when exported: "Site Check: Production: 3 Dec 2026, 2:45 pm". */
+function siteCheckTitle(env: Env): string {
+  const name = env.name ? env.name[0]!.toUpperCase() + env.name.slice(1) : env.name;
+  const when = new Date().toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+  return `Site Check: ${name}: ${when}`;
+}
+
 /** Create a site-check task + run and put it on the queue. If the queue is unreachable the run is marked failed and the error rethrown. */
-async function queueSiteCheck(env: Env, maxPages: number, requestedBy: string, title = `Site check: ${env.name}`, addedPages: AddedPage[] = []) {
+async function queueSiteCheck(env: Env, maxPages: number, requestedBy: string, title = siteCheckTitle(env), addedPages: AddedPage[] = [], categories: CheckCategory[] = CATEGORIES, loggedIn = false) {
   const [task] = await db
     .insert(tasks)
-    .values({ projectId: env.projectId, kind: "site-check", trigger: "manual", title, params: { maxPages, addedPages, categories: CATEGORIES, perfThrottle: "mobile", requestedBy } })
+    .values({ projectId: env.projectId, kind: "site-check", trigger: "manual", title, params: { maxPages, addedPages, categories, perfThrottle: "mobile", requestedBy, loggedIn } })
     .returning();
   const [run] = await db.insert(runs).values({ taskId: task!.id, environmentId: env.id }).returning();
   try {
-    await siteCheckQueue().add("site-check", { taskId: task!.id, runId: run!.id, environmentId: env.id, baseUrl: env.baseUrl, categories: CATEGORIES, maxPages, addedPages });
+    await siteCheckQueue().add("site-check", { taskId: task!.id, runId: run!.id, environmentId: env.id, baseUrl: env.baseUrl, categories, maxPages, addedPages, loggedIn });
   } catch (e) {
     const message = "Could not reach the job queue (is Redis running?)";
     await db.update(runs).set({ status: "failed", finishedAt: new Date(), summary: { error: message } }).where(eq(runs.id, run!.id));
@@ -54,8 +65,34 @@ export async function startSiteCheck(formData: FormData) {
     .where(eq(environments.id, environmentId));
   if (!row) throw new Error("Environment not found");
   const { env, maxPages, addedPages } = row;
-  await queueSiteCheck(env, maxPages, user.email, undefined, addedPages);
+  // Always run the cheap, shared checks; add the optional key-page checks the modal ticked.
+  const picked = new Set(formData.getAll("checks").filter((v): v is string => typeof v === "string"));
+  const categories: CheckCategory[] = [...ALWAYS_CATEGORIES, ...OPTIONAL_CATEGORIES.filter((c) => picked.has(c))];
+  const loggedIn = formData.get("crawlAs") === "logged-in";
+  await queueSiteCheck(env, maxPages, user.email, undefined, addedPages, categories, loggedIn);
   revalidatePath(`/projects/${env.projectId}`);
+  revalidatePath("/");
+}
+
+const RunRef = z.object({ runId: z.string().uuid() });
+
+/** Hide a run from the recent list and the scores. Reversible with unarchiveRun. */
+export async function archiveRun(formData: FormData) {
+  await requireUser();
+  const { runId } = RunRef.parse(Object.fromEntries(formData));
+  const [r] = await db.select({ projectId: tasks.projectId }).from(runs).innerJoin(tasks, eq(tasks.id, runs.taskId)).where(eq(runs.id, runId));
+  await db.update(runs).set({ archivedAt: new Date() }).where(eq(runs.id, runId));
+  if (r) revalidatePath(`/projects/${r.projectId}`);
+  revalidatePath("/");
+}
+
+/** Bring an archived run back into the recent list and the scores. */
+export async function unarchiveRun(formData: FormData) {
+  await requireUser();
+  const { runId } = RunRef.parse(Object.fromEntries(formData));
+  const [r] = await db.select({ projectId: tasks.projectId }).from(runs).innerJoin(tasks, eq(tasks.id, runs.taskId)).where(eq(runs.id, runId));
+  await db.update(runs).set({ archivedAt: null }).where(eq(runs.id, runId));
+  if (r) revalidatePath(`/projects/${r.projectId}`);
   revalidatePath("/");
 }
 
@@ -214,7 +251,7 @@ export async function createProject(_prev: NewProjectState, formData: FormData):
   let queued = "";
   if (input.runFirstCheck && env) {
     try {
-      await queueSiteCheck(env, input.crawlMaxPages, user.email, `First site check: ${env.name}`);
+      await queueSiteCheck(env, input.crawlMaxPages, user.email, siteCheckTitle(env));
     } catch {
       queued = "?queue=failed";
     }
@@ -292,4 +329,80 @@ export async function deleteProject(_prev: DeleteProjectState, formData: FormDat
   }
   revalidatePath("/");
   redirect("/");
+}
+
+export type AuthState = { error?: string; ok?: string };
+
+/** Save a pasted Playwright storageState as the environment's signed-in session, encrypted at rest. */
+export async function captureSession(_prev: AuthState, formData: FormData): Promise<AuthState> {
+  await requireUser();
+  const parsed = z.object({ environmentId: z.string().uuid(), storageState: z.string().min(2).max(2_000_000) }).safeParse(Object.fromEntries(formData));
+  if (!parsed.success) return { error: "Paste the session JSON for this environment." };
+  if (!hasAppSecret()) return { error: "Set APP_SECRET on the server before storing a session." };
+  let json: unknown;
+  try { json = JSON.parse(parsed.data.storageState); } catch { return { error: "That is not valid JSON." }; }
+  if (!json || typeof json !== "object" || !Array.isArray((json as { cookies?: unknown }).cookies)) {
+    return { error: 'Expected a Playwright storageState (an object with a "cookies" array).' };
+  }
+  const cipher = encryptSecret(JSON.stringify(json));
+  const [env] = await db.select({ projectId: environments.projectId, authProfileId: environments.authProfileId }).from(environments).where(eq(environments.id, parsed.data.environmentId));
+  if (!env) return { error: "Environment not found." };
+  if (env.authProfileId) {
+    await db.update(authProfiles).set({ type: "storage-state", sessionCipher: cipher, capturedAt: new Date() }).where(eq(authProfiles.id, env.authProfileId));
+  } else {
+    const [ap] = await db.insert(authProfiles).values({ projectId: env.projectId, type: "storage-state", sessionCipher: cipher, capturedAt: new Date() }).returning();
+    await db.update(environments).set({ authProfileId: ap!.id }).where(eq(environments.id, parsed.data.environmentId));
+  }
+  revalidatePath(`/projects/${env.projectId}`);
+  return { ok: "Session saved. New checks can crawl as this user when 'Crawl as: logged in' is chosen." };
+}
+
+/** Remove an environment's saved session (and its auth profile). */
+export async function clearAuthProfile(formData: FormData) {
+  await requireUser();
+  const { environmentId } = z.object({ environmentId: z.string().uuid() }).parse(Object.fromEntries(formData));
+  const [env] = await db.select({ projectId: environments.projectId, authProfileId: environments.authProfileId }).from(environments).where(eq(environments.id, environmentId));
+  if (env?.authProfileId) {
+    await db.update(environments).set({ authProfileId: null }).where(eq(environments.id, environmentId));
+    await db.delete(authProfiles).where(eq(authProfiles.id, env.authProfileId));
+    revalidatePath(`/projects/${env.projectId}`);
+  }
+}
+
+
+export type JiraExportResult = { error?: string; ok?: string };
+
+/** Export a site-check run's open findings to Jira: an Epic for the run, a Task per selected category under it. */
+export async function exportFindingsToJira(_prev: JiraExportResult, formData: FormData): Promise<JiraExportResult> {
+  const user = await requireUser();
+  const runId = z.string().uuid().safeParse(formData.get("runId"));
+  if (!runId.success) return { error: "Missing run." };
+  const [row] = await db
+    .select({ projectId: tasks.projectId, jiraKey: projects.jiraKey })
+    .from(runs)
+    .innerJoin(tasks, eq(tasks.id, runs.taskId))
+    .innerJoin(projects, eq(projects.id, tasks.projectId))
+    .where(eq(runs.id, runId.data));
+  if (!row) return { error: "Run not found." };
+  const typed = String(formData.get("jiraProject") ?? "").trim().toUpperCase();
+  const jiraProject = typed || row.jiraKey || "";
+  if (!JIRA_KEY_RE.test(jiraProject)) return { error: "Enter a valid Jira project key, e.g. SKN." };
+  const categories = formData.getAll("categories").filter((v): v is string => typeof v === "string");
+  if (!categories.length) return { error: "Select at least one category to export." };
+  // Persist the key back to the project when it changed, so it's pre-filled next time.
+  if (jiraProject !== row.jiraKey) await db.update(projects).set({ jiraKey: jiraProject }).where(eq(projects.id, row.projectId));
+  const [task] = await db
+    .insert(tasks)
+    .values({ projectId: row.projectId, kind: "export", trigger: "manual", title: `Jira export: ${categories.length} categor${categories.length === 1 ? "y" : "ies"}`, params: { siteRunId: runId.data, jiraProject, categories, requestedBy: user.email } })
+    .returning();
+  const [run] = await db.insert(runs).values({ taskId: task!.id }).returning();
+  try {
+    await jiraQueue().add("findings", { taskId: task!.id, runId: run!.id, projectId: row.projectId, siteRunId: runId.data, jiraProject, categories: categories as CheckCategory[], requestedBy: user.email });
+  } catch {
+    await db.update(runs).set({ status: "failed", finishedAt: new Date(), summary: { error: "Could not reach the job queue (is Redis running?)" } }).where(eq(runs.id, run!.id));
+    return { error: "Couldn't reach the job queue (is Redis running?)." };
+  }
+  revalidatePath(`/projects/${row.projectId}`);
+  revalidatePath(`/runs/${runId.data}`);
+  return { ok: `Queued an Epic with ${categories.length} Task${categories.length === 1 ? "" : "s"}. It appears under Recent runs.` };
 }

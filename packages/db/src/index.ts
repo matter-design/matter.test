@@ -3,6 +3,7 @@ import pg from "pg";
 import * as schema from "./schema";
 
 export * from "./schema";
+export * from "./crypto";
 export { schema };
 
 export type Db = ReturnType<typeof createDb>;

@@ -57,6 +57,15 @@ function fakeJira() {
       });
       return json(201, { issues: out, errors: [] });
     }
+    if (path === "/rest/api/3/user/assignable/search") {
+      const q = (u.searchParams.get("query") ?? "").toLowerCase();
+      const people = [
+        { accountId: "acc-charles", displayName: "Charles Cruz", emailAddress: "charles@example.com", accountType: "atlassian" },
+        { accountId: "acc-charlotte", displayName: "Charlotte Lee", accountType: "atlassian" },
+        { accountId: "acc-bot", displayName: "Charles Bot", accountType: "app" },
+      ];
+      return json(200, people.filter((p) => p.displayName.toLowerCase().includes(q) || p.emailAddress?.toLowerCase().includes(q)));
+    }
     const put = path.match(/^\/rest\/api\/3\/issue\/([A-Z]+-\d+)$/);
     if (method === "PUT" && put) return issues.has(put[1]!) ? json(204, null) : json(404, { errorMessages: ["Issue does not exist"] });
     return json(404, { errorMessages: [`no route ${method} ${path}`] });
@@ -135,6 +144,36 @@ describe.skipIf(!hasDb)("Jira export", () => {
     expect(puts[1]!.body.update.labels).toEqual([{ add: "mattertest" }, { add: "TP02" }]); // labels added, never replaced
     const again = jira.calls.find((c) => c.path === "/rest/api/3/issue/bulk")!;
     expect(again.body.issueUpdates.map((u: any) => u.fields.summary)).toEqual(["TP02-TC-002 Book with no slots", "TP02-TC-003 Not reviewed yet"]);
+  });
+
+  it("assigns the Epic and Tasks to someone when the send names them, and sends nothing when the name is unclear", async () => {
+    const { job } = await setup();
+    const jira = fakeJira();
+    const r = await runJiraExport(db, { ...(await job()), assignTo: "charles cruz" }, { jira: cfg, fetch: jira.f });
+    expect(r).toMatchObject({ assignee: "Charles Cruz", created: 3 });
+    const epic = jira.calls.find((c) => c.method === "POST" && c.path === "/rest/api/3/issue")!;
+    expect(epic.body.fields.assignee).toEqual({ accountId: "acc-charles" });
+    const bulk = jira.calls.find((c) => c.path === "/rest/api/3/issue/bulk")!;
+    expect(bulk.body.issueUpdates.every((u: any) => u.fields.assignee?.accountId === "acc-charles")).toBe(true);
+
+    // Sent again by email: issues sent before are reassigned too. The app-account "Charles Bot" never counts.
+    jira.calls.length = 0;
+    await runJiraExport(db, { ...(await job()), assignTo: "charles@example.com" }, { jira: cfg, fetch: jira.f });
+    const puts = jira.calls.filter((c) => c.method === "PUT");
+    expect(puts.length).toBe(3);
+    expect(puts.every((c) => c.body.fields.assignee?.accountId === "acc-charles")).toBe(true);
+
+    // Without a name, assignees are left alone.
+    jira.calls.length = 0;
+    await runJiraExport(db, await job(), { jira: cfg, fetch: jira.f });
+    expect(jira.calls.filter((c) => c.method === "PUT").some((c) => "assignee" in c.body.fields)).toBe(false);
+
+    // "Charl" matches two people, "Nobody" no one: both fail before anything is written.
+    for (const assignTo of ["Charl", "Nobody"]) {
+      jira.calls.length = 0;
+      await expect(runJiraExport(db, { ...(await job()), assignTo }, { jira: cfg, fetch: jira.f })).rejects.toThrow(assignTo === "Charl" ? /matches 2 people.*Charles Cruz, Charlotte Lee/ : /No one matching "Nobody"/);
+      expect(jira.calls.some((c) => c.method !== "GET")).toBe(false);
+    }
   });
 
   it("starts afresh in another Jira project, and fails clearly when nothing is approved", async () => {

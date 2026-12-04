@@ -120,6 +120,8 @@ export interface VisualOptions {
   /** The already-launched Chromium; Firefox and WebKit are launched here. */
   chromium?: Browser;
   onProgress?: (msg: string) => void;
+  /** Called before each screenshot (and for each one a skipped browser won't take): how many are done, of how many. */
+  onCapture?: (done: number, total: number, what: string) => void;
 }
 
 /** Browser warnings surfaced as errors that do not affect visitors. */
@@ -279,6 +281,8 @@ export async function runVisualChecks(pages: { url: string; template: string }[]
   const log = o.onProgress ?? (() => undefined);
   const captures: VisualCapture[] = [];
   const skippedBrowsers: { browser: BrowserName; reason: string }[] = [];
+  const total = browsers.length * viewports.length * pages.length;
+  let shots = 0;
 
   for (const name of browsers) {
     let browser: Browser;
@@ -293,6 +297,7 @@ export async function runVisualChecks(pages: { url: string; template: string }[]
       const reason = (e as Error).message.split("\n")[0]!;
       log(`${name} unavailable, skipping: ${reason}`);
       skippedBrowsers.push({ browser: name, reason });
+      shots += viewports.length * pages.length;
       continue;
     }
     try {
@@ -300,6 +305,7 @@ export async function runVisualChecks(pages: { url: string; template: string }[]
         const context = await newContext(browser, contextOptions(name, viewport, o.userAgent));
         try {
           for (const { url, template } of pages) {
+            o.onCapture?.(shots++, total, `${BROWSER_LABEL[name]}, ${viewport}`);
             const key: BaselineKey = { url, browser: name, viewport };
             const cap: VisualCapture = { ...key, template, status: "error", overflowPx: 0, jsErrors: [], brokenImages: [] };
             const page = await context.newPage();

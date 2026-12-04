@@ -3,6 +3,9 @@ import type { Platform } from "@mattertest/core";
 import { currentUser } from "@/lib/auth";
 import { agentSpendThisMonth, reviewCount } from "@/lib/assets";
 import { PLATFORM_LABEL, usd } from "@/lib/format";
+import { activeJobs } from "@/lib/queries";
+import { RunningJobs, type SidebarJob } from "@/components/RunningJobs";
+import type { Progress } from "@/components/RunProgress";
 
 export type NavKey = "projects" | "dashboard" | "checks" | "assets" | "review";
 
@@ -20,7 +23,8 @@ export interface ShellProject {
  * Phase 4 sections (sanity runs, heal queue) are left out until they exist.
  */
 export async function Shell({ active, project, children }: { active: NavKey; project?: ShellProject; children: React.ReactNode }) {
-  const [user, spend, toReview] = await Promise.all([currentUser(), agentSpendThisMonth(), project ? reviewCount(project.id) : 0]);
+  const [user, spend, toReview, jobs] = await Promise.all([currentUser(), agentSpendThisMonth(), project ? reviewCount(project.id) : 0, activeJobs()]);
+  const sidebarJobs: SidebarJob[] = jobs.map((j) => ({ ...j, startedAt: j.startedAt?.toISOString() ?? null, finishedAt: j.finishedAt?.toISOString() ?? null, progress: (j.progress as Progress | null) ?? null }));
   const items: { key: NavKey; label: string; href: string; badge?: number }[] = [{ key: "projects", label: "All projects", href: "/" }];
   if (project) {
     items.push({ key: "dashboard", label: "Dashboard", href: `/projects/${project.id}` });
@@ -55,6 +59,7 @@ export async function Shell({ active, project, children }: { active: NavKey; pro
             </Link>
           ))}
         </div>
+        <RunningJobs initial={sidebarJobs} />
         <div className="spend">
           <span className="spend-label">Agent spend this month</span>
           <span className="spend-value">{usd(spend.spent)} of {usd(spend.budget, 0)}</span>

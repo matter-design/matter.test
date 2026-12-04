@@ -7,8 +7,9 @@ import { perfFromCheckResults, type ReportCapture } from "@mattertest/report";
 import { db } from "@/lib/server";
 import { Shell } from "@/components/Shell";
 import { SeverityPill, StatePill } from "@/components/badges";
-import { categoriesOf, healthForRun, latestSiteCheck, projectWithClient, type RunRow } from "@/lib/queries";
-import { CATEGORY_LABEL, dateTime, duration, plural } from "@/lib/format";
+import { categoriesOf, crawledPages, healthForRun, latestSiteCheck, projectWithClient, type RunRow } from "@/lib/queries";
+import { JiraExport } from "./JiraExport";
+import { CATEGORY_LABEL, dateTime, duration, pageType, plural } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -73,9 +74,13 @@ export default async function RunPage({ params, searchParams }: { params: Promis
   const capturePages = [...new Set(captures.map((c) => c.url))];
 
   const summary = (run.summary ?? {}) as { pages?: number; templates?: Record<string, number>; error?: string };
+  const checkedPages = await crawledPages(run.id);
   const took = duration(run.startedAt, run.finishedAt);
   const showPerf = !selected || selected === "performance";
   const showVisual = !selected || selected === "visual";
+  const jiraCounts = new Map<string, number>();
+  for (const r of all) if (r.severity !== "info" && (r.state === "new" || r.state === "open")) jiraCounts.set(r.category, (jiraCounts.get(r.category) ?? 0) + 1);
+  const jiraCats = [...jiraCounts].map(([category, count]) => ({ category, label: CATEGORY_LABEL[category as CheckCategory] ?? category, count }));
 
   return (
     <Shell active="checks" project={{ id: project.id, name: project.name, client: client.name, platform: project.platform, latestRunId: latest?.id }}>
@@ -91,6 +96,7 @@ export default async function RunPage({ params, searchParams }: { params: Promis
         </div>
         <div className="row">
           {isLatest && run.status === "done" && <a className="btn btn-outline" href={`/runs/${run.id}/report`} download>Client report (PDF)</a>}
+          <JiraExport runId={run.id} categories={jiraCats} jiraKey={project.jiraKey} />
           <Link className="btn" href={`/projects/${project.id}`}>New check</Link>
         </div>
       </div>
@@ -203,6 +209,37 @@ export default async function RunPage({ params, searchParams }: { params: Promis
                         </td>
                       );
                     })}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {checkedPages.length > 0 && (
+        <section className="section">
+          <div className="section-head">
+            <h2>Pages checked <span className="muted small">· {plural(checkedPages.length, "page")}</span></h2>
+          </div>
+          <div className="table-wrap" style={{ maxHeight: 440, overflow: "auto" }}>
+            <table style={{ minWidth: 560 }}>
+              <thead><tr><th>Type</th><th>Page</th><th>Final URL &amp; redirect</th><th>Status</th></tr></thead>
+              <tbody>
+                {checkedPages.map((p) => (
+                  <tr key={p.url}>
+                    <td><span className="pill">{pageType(p.url)}</span></td>
+                    <td style={{ maxWidth: 320, overflowWrap: "anywhere" }}>{pathOf(p.url)}</td>
+                    <td style={{ maxWidth: 360 }}>
+                      {p.redirectStatus != null ? (
+                        <span className="row" style={{ gap: 6, alignItems: "center", flexWrap: "nowrap" }}>
+                          <span className="pill" style={{ fontSize: 11 }}>{p.redirectStatus}</span>
+                          <span className="muted">→</span>
+                          <span style={{ overflowWrap: "anywhere" }}>{pathOf(p.finalUrl ?? p.url)}</span>
+                        </span>
+                      ) : <span className="muted">—</span>}
+                    </td>
+                    <td className={p.status && p.status >= 400 ? "bad" : "muted"}>{p.status ?? "—"}</td>
                   </tr>
                 ))}
               </tbody>

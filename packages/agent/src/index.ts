@@ -2,6 +2,7 @@ export * from "./parse";
 export * from "./chunk";
 export * from "./embed";
 export * from "./loom";
+export * from "./web";
 export * from "./confluence";
 export * from "./jira";
 export * from "./guidelines";

@@ -177,6 +177,11 @@ export default async function TestAssets({ params, searchParams }: { params: Pro
   // Jira: the plan's Epic, which approved cases are in it, and the last send.
   const exportRuns = runsList.filter((r) => r.kind === "export" && track && runTrack(r) === track.id);
   const lastExport = exportRuns[0];
+  // Who the last successful send assigned issues to, if it named someone.
+  const lastAssignee = (() => {
+    const a = exportRuns.find((r) => r.status === "done")?.summary?.assignee;
+    return typeof a === "string" ? a : null;
+  })();
   const jiraOrigin = (() => {
     const url = runsList.map((r) => r.summary?.epicUrl).find((u): u is string => typeof u === "string");
     try {
@@ -271,7 +276,7 @@ export default async function TestAssets({ params, searchParams }: { params: Pro
   const sourceRow = (s: SourceRow, inGroup = false) => {
     const canRemove = s.status === "ready" || s.status === "failed" || s.status === "needs-transcript";
     const canReread = s.status === "ready" && !!(s.fileUri || s.uri);
-    const openHref = s.type === "loom" ? s.uri : s.type === "confluence" ? (s.meta.confluence?.webUrl ?? s.uri) : null;
+    const openHref = s.type === "loom" || s.type === "url" ? s.uri : s.type === "confluence" ? (s.meta.confluence?.webUrl ?? s.uri) : null;
     return (
       <div key={s.id} className={`source-row${inGroup ? " source-row-sub" : ""}`}>
         <div className="row">
@@ -294,7 +299,7 @@ export default async function TestAssets({ params, searchParams }: { params: Pro
         )}
         {(openHref || canRemove || canReread) && (
           <div className="source-actions small">
-            {openHref && <a href={openHref} target="_blank" rel="noreferrer">Open in {s.type === "loom" ? "Loom" : "Confluence"}</a>}
+            {openHref && <a href={openHref} target="_blank" rel="noreferrer">{s.type === "url" ? "Open page" : `Open in ${s.type === "loom" ? "Loom" : "Confluence"}`}</a>}
             {canReread && readAgain(s, "Read again", "link-btn small", { disabled: busy })}
             {canRemove && (
               <details className="remove-source">
@@ -349,7 +354,7 @@ export default async function TestAssets({ params, searchParams }: { params: Pro
 
           <section className="panel" aria-labelledby="sources-h">
             <h2 id="sources-h" style={{ fontSize: 15 }}>Sources</h2>
-            {!srcs.length && <p className="muted small" style={{ margin: 0 }}>Nothing yet. Add the client&apos;s brief, requirements document, a Confluence page or a Loom walkthrough.</p>}
+            {!srcs.length && <p className="muted small" style={{ margin: 0 }}>Nothing yet. Add the client&apos;s brief: a Confluence page, a Loom walkthrough, a file or a link.</p>}
             {sourceItems.map((item) =>
               item.kind === "one" ? sourceRow(item.source) : <SourceGroupView key={item.group.key} group={item.group} render={(x) => sourceRow(x, true)} />,
             )}
@@ -451,6 +456,7 @@ export default async function TestAssets({ params, searchParams }: { params: Pro
                   notApproved={cases.length - approvedCases.length}
                   sent={sentCases}
                   defaultProject={epicProject ?? project.jiraKey ?? ""}
+                  defaultAssignee={lastAssignee ?? ""}
                   epicKey={track.jiraEpicKey}
                   disabled={exportRuns.some((r) => r.status === "queued" || r.status === "running")}
                   className="btn btn-outline btn-sm"
@@ -461,6 +467,7 @@ export default async function TestAssets({ params, searchParams }: { params: Pro
                     {jiraHref(track.jiraEpicKey) ? <a href={jiraHref(track.jiraEpicKey)} target="_blank" rel="noreferrer">{track.jiraEpicKey}</a> : track.jiraEpicKey}
                     {` · ${sentCases} of ${plural(approvedCases.length, "approved test case")}`}
                     {track.jiraSentAt ? ` · sent ${timeAgo(track.jiraSentAt)}` : ""}
+                    {lastAssignee ? ` · assigned to ${lastAssignee}` : ""}
                   </span>
                 )}
                 {lastExport && (lastExport.status === "queued" || lastExport.status === "running") && <span className="small muted">Sending to Jira…</span>}

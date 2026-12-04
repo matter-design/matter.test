@@ -15,9 +15,9 @@ Architecture and roadmap: see the *Agentic Test Management Tool — Architecture
 | Link health: 4xx/5xx, broken images, redirect chains and loops | Done |
 | SEO: title, description, canonical, noindex, H1, OG, JSON-LD validity, duplicate titles | Done |
 | Security hygiene (passive): HTTPS, HSTS, CSP, nosniff, framing, cookie flags, exposed files | Done |
-| Accessibility: axe-core at WCAG 2.2 AA, sampled per template | Done |
+| Accessibility: axe-core at WCAG 2.2 AA on the key pages | Done |
 | Platform detection: BigCommerce, Shopify, WordPress, Laravel, Next.js | Done |
-| Performance: Lighthouse per template (PSI mobile/desktop profiles), score, LCP/CLS/TBT/FCP/TTFB, insights, weight budgets, scripted lab interaction (INP stand-in), in-browser fallback | Done |
+| Performance: Lighthouse on the key pages (PSI mobile/desktop profiles), score, LCP/CLS/TBT/FCP/TTFB, insights, weight budgets, scripted lab interaction (INP stand-in), in-browser fallback | Done |
 | BigCommerce pack: Stencil page-type templates, `[Sample]` catalogue, store-domain canonicals/links, maintenance mode, unbuyable or $0.00 PDPs, missing Product schema, indexable facet/cart URLs, robots.txt | Done |
 | Findings deduped across runs by fingerprint; reopened if they come back | Done |
 | Web app (UI pass 1, from the prototype): projects with search/filters and health, "Set up a project" dialog (staging URL, Jira/Slack, live platform detection, optional first check), project dashboard (health by category, fix-first list, runs), site check results (category filter, speed by page type, browser × device grid), finding detail with triage | Done |
@@ -59,6 +59,19 @@ For local work without Google, `AUTH_DISABLED=1` in `apps/web/.env.local` skips 
 
 Every page goes through the proxy (`src/proxy.ts`); server actions, the report download and the screenshot route also check the session themselves.
 
+### Progress while a check runs
+
+Site checks and agent jobs run in the worker, so nobody has to wait on the page. While one runs, the project dashboard shows a progress bar with the step under way (crawling, links, SEO, security, accessibility and speed page by page, screenshots one by one), and every page's sidebar lists it under **Running now** with its own small bar, linking back to the project. When it finishes, the sidebar says so and the page you're on refreshes to show the results. The bar is an estimate in rough seconds of work per step: it fills exactly as steps finish and eases forward within a step, so a slow site holds it short of the end rather than jumping. The worker saves progress on the run (`runs.summary.progress`) about once a second; the sidebar polls `/jobs` every 3 seconds while anything is in flight.
+
+### Which pages each check covers
+
+The crawl, **SEO** (titles, descriptions, canonicals, headings, duplicates across pages) and link checks cover every crawled page, up to the project's **Pages to crawl**. That number saves as soon as it's changed; the key pages need **Save key pages**, and **Run site check** warns while they have unsaved changes. Accessibility, speed, security headers and screenshots test the **key pages**:
+
+- **Pages added in Site check settings.** Under Key pages, **Add page** adds a row with a label and an address (a full address is cut down to its path, so it works on staging and production alike); − removes it. When a project has any, only those are tested. One that doesn't load gets an info finding.
+- **Otherwise, the usual pages**, found by each check: homepage, login, search results, product listing, product detail, cart, checkout, contact us, blog listing and one blog post. Each comes from the crawl by page type (a blog post is told from the listing by the platform's markup, or by being deeper); if the crawl didn't reach it, the platform's usual address is tried (Shopify `/account/login`, `/search?q=…`, `/cart`, `/checkout`; BigCommerce `/login.php`, `/cart.php`…; WooCommerce `/my-account/`, `/cart/`…) and used only if it loads as itself, so an empty cart's checkout that redirects to the cart doesn't count. Search uses a word from a product's name. Each one not found gets an info finding.
+
+The usual pages are looked for on every check either way. Below the list, the settings panel shows the ones the last check found and didn't test, each with a + to add it, so a page that was missed is one click away. A page added there is tested from the next check.
+
 ### Quick check from the terminal (no DB, no Redis)
 
 ```bash
@@ -67,7 +80,7 @@ pnpm check https://shop.example.com --only seo,links,security
 pnpm check https://shop.example.com --only performance,platform --no-throttle
 ```
 
-Performance runs **Lighthouse** (pinned 13.5.0) on one sample page per template, configured like PageSpeed Insights: `mobile` by default, `--desktop` for the desktop profile, `--no-throttle` for fast local runs. It reports the performance score, LCP (with the LCP element), CLS, TBT, FCP, server response time, page/JS/image weight and the failing Lighthouse insights. Lighthouse uses Playwright's Chromium (override with `LIGHTHOUSE_CHROME_PATH`). If it can't start or fails on a page, that page is measured in the browser instead (`--no-lighthouse` forces this).
+Performance runs **Lighthouse** (pinned 13.5.0) on each key page, configured like PageSpeed Insights: `mobile` by default, `--desktop` for the desktop profile, `--no-throttle` for fast local runs. It reports the performance score, LCP (with the LCP element), CLS, TBT, FCP, server response time, page/JS/image weight and the failing Lighthouse insights. Lighthouse uses Playwright's Chromium (override with `LIGHTHOUSE_CHROME_PATH`). If it can't start or fails on a page, that page is measured in the browser instead (`--no-lighthouse` forces this).
 
 INP needs real users, so each sampled page also gets one **scripted lab interaction**: a menu toggle, accordion, gallery thumbnail or variant swatch, timed with the Event Timing API against INP thresholds. It never clicks add-to-cart or anything in a POST form, and every non-GET request and page navigation after load is aborted, so it can't change the store's state. Findings call it a lab interaction, not INP.
 
@@ -75,7 +88,7 @@ All of these are lab numbers from a single load. They are a regression signal, n
 
 ### Visual and cross-browser checks
 
-One page per template is opened in Chromium, Firefox and WebKit (Safari's engine) at phone (390), tablet (820) and desktop (1440) widths. Each capture is:
+Each key page is opened in Chromium, Firefox and WebKit (Safari's engine) at phone (390), tablet (820) and desktop (1440) widths. Each capture is:
 
 - **Compared with its approved baseline.** The first run stores baselines; later runs flag pages where more than 0.2% of pixels changed or the height moved. Animations are disabled, lazy images are loaded first, and carousels, iframes, videos and chat widgets are masked so they don't cause false changes. Add `data-mt-mask` to anything else that changes on every load.
 - **Checked for problems that need no baseline:** sideways scrolling (with the widest element), JS errors (flagged high when only some browsers hit them), images that load in some browsers but not others, and a missing viewport tag.
@@ -121,7 +134,7 @@ pnpm import-run ./artefacts/shop.example.com-2026-11-06T03-00-00-000Z.json --cli
 
 Each project has **Test assets** and a **Review inbox** in the sidebar.
 
-1. **Add a source** on Test assets: a PDF, Word (.docx) or Markdown brief or requirements document, a transcript file (.vtt, .srt, .txt), a **Loom share link**, or a **Confluence page link**. Files are stored under `artefacts/sources/<project>/`; uploading the same file twice is refused, and a changed file with the same name becomes version 2 (the old version's requirements drop out of planning).
+1. **Add a source** on Test assets: pick its type from the dropdown (Confluence page, Loom video, File upload or Other link) and only that type's field shows. A file is a PDF, Word (.docx) or Markdown brief or requirements document, or a transcript (.vtt, .srt, .txt). The tips for each type sit under **Before you add a source**. Files are stored under `artefacts/sources/<project>/`; uploading the same file twice is refused, and a changed file with the same name becomes version 2 (the old version's requirements drop out of planning).
 2. The worker's `ingest` job reads it, splits it into passages (by heading for documents, about 2-minute windows for videos), embeds each passage, and asks Claude for the **requirements** (each citing the passages it came from) and **questions for the client** where the source is vague or contradicts itself.
 3. A `plan` job then drafts a **test plan** (scope, out of scope, risk-ranked areas), **scenarios** and **test cases** with steps and expected results, again citing passages. Citations are checked against what Claude was shown; anything that can't be traced is dropped. Each new draft supersedes the previous draft; approved test cases stay approved.
 4. In the **Review inbox**, approve, reject or edit (title, preconditions, test data, steps) each test case, requirement and the plan. **Traced to source** quotes the passage and links to it in the source view (or to that moment in the Loom video). Rejecting requirements and pressing **Draft again** on the plan re-plans without them.
@@ -150,7 +163,9 @@ Each project has **Test assets** and a **Review inbox** in the sidebar.
 
 **Confluence.** Paste a page link (any of the usual shapes, including `/wiki/x/…` short links) or a folder link (`/wiki/spaces/KEY/folder/123`, which reads every page in the folder). On Test assets, pages are grouped under the page or folder they were added from, collapsed until one needs attention. For a page, tick **Include child pages** to read the pages under it too, through folders, up to 50; each page becomes its own source, so an edit to one page only re-reads that page. The worker reads pages with one Atlassian account (`CONFLUENCE_BASE_URL`, `CONFLUENCE_EMAIL`, `CONFLUENCE_API_TOKEN` in `.env`, falling back to the `JIRA_*` values), so that account needs access to the space. **Check Confluence for updates** compares each page's Confluence version: unchanged pages are skipped, a changed page becomes a new version (its old requirements drop out of planning), new child pages are added, and each plan that reads a changed or new page is drafted again. Nothing re-reads on its own, so Claude only runs when someone asks.
 
-**Send to Jira.** On a plan with approved test cases, **Send to Jira** asks for the Jira project key (it starts with the project's Jira key, or wherever the plan was last sent) and says what will happen before anything is written. The plan becomes an Epic (`TP02 Product Bundles: test plan`, with its focus, scope and risk areas) and each approved test case becomes a Task under it: summary `TP02-TC-004 Title`, description with the user story, scenario, requirements, preconditions, test data, a steps table (action and expected result) and a link back to the case in MatterTest, priority from the scenario (P0 Critical, P1 Major, P2 Minor, P3 Trivial, matched to the site's priority names), and labels `mattertest` and `TP02`. Cases not yet approved stay out. Sending again updates the same issues (summary, description, priority, parent; labels are only added) and creates Tasks for newly approved cases, so edits belong in MatterTest; statuses, assignees and comments in Jira are left alone, and nothing is deleted there. A Task deleted in Jira is created again. Sending to a different Jira project starts afresh there (handy for a trial run in a demo project), and the plan then tracks the new one. The Epic key, when it was sent and how many approved cases are in Jira show beside the button; each case's Jira key shows on the Test cases tab. It runs on the worker's own `jira` queue, so it doesn't wait behind a draft, and makes no Claude calls. The worker uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, falling back to the `CONFLUENCE_*` values (one Atlassian API token covers both); that account needs Browse, Create issues and Edit issues in the Jira project. Xray isn't used.
+**Send to Jira.** On a plan with approved test cases, **Send to Jira** asks for the Jira project key (it starts with the project's Jira key, or wherever the plan was last sent) and says what will happen before anything is written. The plan becomes an Epic (`TP02 Product Bundles: test plan`, with its focus, scope and risk areas) and each approved test case becomes a Task under it: summary `TP02-TC-004 Title`, description with the user story, scenario, requirements, preconditions, test data, a steps table (action and expected result) and a link back to the case in MatterTest, priority from the scenario (P0 Critical, P1 Major, P2 Minor, P3 Trivial, matched to the site's priority names), and labels `mattertest` and `TP02`. Cases not yet approved stay out. Sending again updates the same issues (summary, description, priority, parent; labels are only added) and creates Tasks for newly approved cases, so edits belong in MatterTest; statuses and comments in Jira are left alone, and nothing is deleted there. Assignees are left alone too unless **Assign to** names someone (a name or email): then the Epic and every Task, new or sent before, are assigned to them. The name is looked up among the people who can be assigned issues in that Jira project before anything is written, so one that matches no one, or several people, fails the send with nothing changed. The dialog starts with whoever the last send assigned to; empty means new issues get the project's default assignee. A Task deleted in Jira is created again. Sending to a different Jira project starts afresh there (handy for a trial run in a demo project), and the plan then tracks the new one. The Epic key, when it was sent and how many approved cases are in Jira show beside the button; each case's Jira key shows on the Test cases tab. It runs on the worker's own `jira` queue, so it doesn't wait behind a draft, and makes no Claude calls. The worker uses `JIRA_BASE_URL`, `JIRA_EMAIL` and `JIRA_API_TOKEN`, falling back to the `CONFLUENCE_*` values (one Atlassian API token covers both); that account needs Browse, Create issues and Edit issues in the Jira project (and Assign issues, to use Assign to). Xray isn't used.
+
+**Other link.** A public web page or a Google Doc shared as "Anyone with the link" (read through its export link). The worker fetches it, keeps the page's main content (its `<main>` or `<article>`, without menus, header and footer) and its title, and reads it like any document; plain text and PDF links work too. Pages that need a sign-in, links that 404 and files that aren't documents fail with a message saying what to do instead (usually: save as PDF and upload). Loom and Confluence links are pointed at their own types. Only public addresses are fetched: links, and every redirect, that resolve to localhost or a private network are refused. **Read again** fetches the page afresh.
 
 **Loom.** Loom has no official transcript API. For videos shared with "anyone with the link", the worker reads the transcript the share page uses (an undocumented Loom endpoint that may change). For workspace-only videos, or if that fails, the source shows **Needs a transcript**: download it in Loom (⋯ › Download › Transcript) and attach it there.
 
@@ -158,7 +173,7 @@ Each project has **Test assets** and a **Review inbox** in the sidebar.
 
 **Embeddings** run locally (`EMBEDDINGS=local`, the default) with `mixedbread-ai/mxbai-embed-large-v1` (1024 dimensions) through transformers.js: no key, and nothing leaves the machine for this step. The model (~340 MB) downloads to `.cache/models` on first use; `pnpm --filter @mattertest/agent fetch-model` does it up front. `EMBEDDINGS=off` stores passages without vectors (extraction still works; Claude reads the whole source).
 
-Scanned PDFs (images of text) aren't read yet, and sources other than files, Loom and Confluence (Jira epics, Figma) come later. Jira is only written to (Send to Jira), not read from.
+Scanned PDFs (images of text) aren't read yet, and sources other than files, links, Loom and Confluence (Jira epics, Figma) come later. Jira is only written to (Send to Jira), not read from.
 
 ## Layout
 
@@ -172,7 +187,7 @@ packages/
   checks/     deterministic check engine (Playwright, axe-core, cheerio, Lighthouse)
     src/packs/  platform packs (BigCommerce, Shopify, WordPress)
   report/     client PDF report (HTML template printed with Chromium)
-  agent/      doc ingestion: parsing (PDF, DOCX, Markdown, transcripts, Loom, Confluence), chunking, local embeddings,
+  agent/      doc ingestion: parsing (PDF, DOCX, Markdown, transcripts, Loom, Confluence, web pages), chunking, local embeddings,
               Claude extraction/planning prompts and schemas, citation checks
 ```
 

@@ -88,9 +88,10 @@ export const SOURCE_STATUS_LABEL: Record<string, string> = {
   removed: "Removed",
 };
 
-export const SOURCE_TYPE_LABEL: Record<string, string> = { pdf: "PDF", docx: "Word", md: "Markdown", transcript: "Transcript", loom: "Loom video", confluence: "Confluence page" };
+export const SOURCE_TYPE_LABEL: Record<string, string> = { pdf: "PDF", docx: "Word", md: "Markdown", transcript: "Transcript", loom: "Loom video", confluence: "Confluence page", url: "Web page" };
 
-export { planCode, planKey } from "@mattertest/core";
+// The keys entry point only: the rest of @mattertest/core uses node:fs, which client components can't bundle.
+export { planCode, planKey } from "@mattertest/core/keys";
 
 export const KIND_LABEL: Record<string, string> = { happy: "Positive", negative: "Negative", edge: "Edge" };
 
@@ -100,4 +101,26 @@ export function clock(sec: number): string {
   const h = Math.floor(s / 3600);
   const pad = (n: number) => String(n).padStart(2, "0");
   return h ? `${h}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}` : `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+}
+
+const PAGE_TYPES = ["Homepage", "Listing", "Product", "Cart", "Checkout", "Search", "Account", "Contact", "Blog", "Page"] as const;
+/** A coarse page type from the URL, for showing what a crawl checked. */
+export function pageType(url: string): string {
+  let p: string;
+  try { p = new URL(url).pathname.toLowerCase(); } catch { return "Page"; }
+  if (p === "/" || p === "") return "Homepage";
+  if (/\/(categor(y|ies)|collections?|shop|ranges?)\//.test(p)) return "Listing";
+  if (/\/(products?|p|item|sku)\//.test(p)) return "Product";
+  if (/\/(cart|basket)/.test(p)) return "Cart";
+  if (/\/(checkout)/.test(p)) return "Checkout";
+  if (/\/(search)/.test(p)) return "Search";
+  if (/\/(account|login|sign-?in|register|my-account)/.test(p)) return "Account";
+  if (/\/(contact)/.test(p)) return "Contact";
+  if (/\/(blog|news|articles?|stories|journal|posts?)(\/|$)/.test(p)) return "Blog";
+  return "Page";
+}
+/** Ordering rank for a URL's page type (homepage and commerce first). */
+export function pageTypeRank(url: string): number {
+  const i = PAGE_TYPES.indexOf(pageType(url) as (typeof PAGE_TYPES)[number]);
+  return i < 0 ? PAGE_TYPES.length : i;
 }
