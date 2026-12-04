@@ -5,7 +5,8 @@ export const metadata: Metadata = { title: "MatterTest", description: "Internal 
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en">
+    // Extensions such as LastPass add attributes to <html> before React loads; that's not a real mismatch.
+    <html lang="en" suppressHydrationWarning>
       <head>
         <link rel="preconnect" href="https://fonts.googleapis.com" />
         <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />

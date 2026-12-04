@@ -11,3 +11,4 @@ export * from "./run";
 export * from "./security";
 export * from "./seo";
 export * from "./visual";
+export * from "./key-pages";

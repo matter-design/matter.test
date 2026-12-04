@@ -3,13 +3,17 @@ import { notFound } from "next/navigation";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { environments, findings } from "@mattertest/db";
 import { db } from "@/lib/server";
-import { startSiteCheck } from "@/app/actions";
+import { DeleteProject } from "./DeleteProject";
 import { Shell } from "@/components/Shell";
-import { RunStatus, SeverityPill } from "@/components/badges";
+import { SeverityPill } from "@/components/badges";
 import { VisualChange } from "@/components/VisualChange";
-import { CrawlSettings } from "./CrawlSettings";
-import { healthForRun, latestSiteCheck, projectWithClient, recentActivity } from "@/lib/queries";
-import { CATEGORY_LABEL, PLATFORM_LABEL, TRIGGER_LABEL, dateTime, duration, plural, timeAgo } from "@/lib/format";
+import { AutoRefresh } from "@/components/AutoRefresh";
+import { RunProgress, type Progress } from "@/components/RunProgress";
+import { RunCheckDialog } from "./RunCheckDialog";
+import { archivedActivity, crawledPages, environmentAuth, healthForRun, latestSiteCheck, projectWithClient, recentActivity } from "@/lib/queries";
+import { RecentRuns } from "./RecentRuns";
+import { AuthSettings } from "./AuthSettings";
+import { CATEGORY_LABEL, PLATFORM_LABEL, dateTime, duration, plural, timeAgo } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
@@ -29,6 +33,7 @@ export default async function ProjectDashboard({ params, searchParams }: { param
     recentActivity(8, id),
   ]);
   const health = latest ? await healthForRun(id, latest) : null;
+  const checkedPages = latest ? await crawledPages(latest.id) : [];
   const summary = (latest?.summary ?? {}) as { pages?: number; templates?: Record<string, number> };
 
   const open = latest
@@ -44,8 +49,24 @@ export default async function ProjectDashboard({ params, searchParams }: { param
   const fixFirst = open.filter((f) => !seen.has(f.rule) && seen.add(f.rule)).slice(0, 6);
   const ruleCount = (rule: string) => open.filter((f) => f.rule === rule).length;
   const visualChanges = open.filter((f) => f.rule === "visual.changed");
-  const inFlight = runsList.find((r) => r.status === "running" || r.status === "queued");
+  const inFlight = runsList.find((r) => r.kind === "site-check" && (r.status === "running" || r.status === "queued"));
   const checksHref = latest ? `/runs/${latest.id}` : null;
+  const archivedRows = await archivedActivity(id);
+  const mapRun = (r: (typeof runsList)[number]) => ({
+    id: r.id,
+    kind: r.kind,
+    title: r.title,
+    status: r.status,
+    trigger: r.trigger,
+    createdAt: r.createdAt,
+    finishedAt: r.finishedAt,
+    findings: r.summary && (r.summary as { findings?: number }).findings !== undefined ? (r.summary as { findings: number }).findings : null,
+    isLatest: r.id === (latest?.id ?? ""),
+  });
+  const activeRuns = runsList.map(mapRun);
+  const archivedRuns = archivedRows.map(mapRun);
+  const envAuth = await environmentAuth(id);
+  const hasAuth = envAuth.some((e) => e.capturedAt !== null);
 
   return (
     <Shell active="dashboard" project={{ id, name: project.name, client: client.name, platform: project.platform, latestRunId: latest?.id }}>
@@ -61,14 +82,34 @@ export default async function ProjectDashboard({ params, searchParams }: { param
             {[client.name !== project.name ? client.name : null, `Crawls up to ${plural(project.crawlMaxPages, "page")}`, project.jiraKey ? `Jira ${project.jiraKey}` : null, project.slackChannel ? `Slack ${project.slackChannel}` : null].filter(Boolean).join(" · ")}
           </span>
         </div>
-        <form action={startSiteCheck} className="row">
-          <label htmlFor="db-env" className="sr-only">Environment</label>
-          <select id="db-env" name="environmentId" className="input">
-            {envs.map((e) => <option key={e.id} value={e.id}>{e.name[0]!.toUpperCase() + e.name.slice(1)} · {new URL(e.baseUrl).host}</option>)}
-          </select>
-          <button type="submit" className="btn" disabled={!envs.length || !!inFlight}>{inFlight ? "Check in progress" : "Run site check"}</button>
-        </form>
+        <RunCheckDialog
+          projectId={id}
+          envs={envs.map((e) => ({ id: e.id, name: e.name, host: new URL(e.baseUrl).host }))}
+          inFlight={!!inFlight}
+          hasAuth={hasAuth}
+          settings={{
+            crawlMaxPages: project.crawlMaxPages,
+            addedPages: project.addedPages,
+            crawledPages: checkedPages,
+            lastCheckAt: latest ? (latest.finishedAt ?? latest.createdAt) : null,
+            pagesCrawled: summary.pages ?? null,
+          }}
+        />
       </div>
+
+      <AutoRefresh active={!!inFlight} everyMs={4000} />
+      {inFlight && (
+        <section className="panel working-panel" aria-label="Site check progress" style={{ marginBottom: 20 }}>
+          <RunProgress
+            title={inFlight.title}
+            status={inFlight.status}
+            progress={((inFlight.summary as { progress?: Progress } | null)?.progress) ?? null}
+            startedAt={inFlight.startedAt?.toISOString() ?? null}
+            queuedLabel="Waiting for another site check to finish"
+          />
+          <span className="small muted">It runs in the background: you can leave this page and carry on. Progress shows under Running now in the sidebar, and the results appear here when it finishes.</span>
+        </section>
+      )}
 
       {queue === "failed" && (
         <p className="error" role="alert">The project was created, but the first check could not be queued because the job queue is not reachable. Start the worker and Redis, then press Run site check.</p>
@@ -76,7 +117,7 @@ export default async function ProjectDashboard({ params, searchParams }: { param
 
       {!latest ? (
         <section className="empty">
-          {inFlight ? "The first site check is in progress. Results appear here when it finishes." : "No site check has finished yet. Press Run site check to start one."}
+          {inFlight ? "The first site check is running. Its results appear here when it finishes." : "No site check has finished yet. Press Run site check to start one."}
         </section>
       ) : (
         <>
@@ -135,21 +176,7 @@ export default async function ProjectDashboard({ params, searchParams }: { param
               ))}
               {!fixFirst.length && <p className="muted" style={{ margin: 0 }}>Nothing open. </p>}
             </section>
-            <section className="panel">
-              <div className="section-head"><h2 style={{ fontSize: 16 }}>Recent runs</h2></div>
-              {runsList.map((r) => (
-                <div key={r.id} className="list-row">
-                  <span>
-                    {r.status === "done" ? <Link className="list-title" href={`/runs/${r.id}`} style={{ textDecoration: "none" }}>{r.title}</Link> : <span className="list-title">{r.title}</span>}
-                    <span className="list-sub">{TRIGGER_LABEL[r.trigger] ?? r.trigger} · {timeAgo(r.finishedAt ?? r.createdAt)}{r.summary && (r.summary as { findings?: number }).findings !== undefined ? ` · ${plural((r.summary as { findings: number }).findings, "finding")}` : ""}</span>
-                  </span>
-                  <span className="row" style={{ gap: 8, flexWrap: "nowrap" }}>
-                    {r.id === latest.id && <a className="small" href={`/runs/${r.id}/report`} download style={{ fontWeight: 600 }}>PDF</a>}
-                    <RunStatus status={r.status} />
-                  </span>
-                </div>
-              ))}
-            </section>
+            <RecentRuns projectId={id} active={activeRuns} archived={archivedRuns} />
           </div>
 
           {visualChanges.length > 0 && (
@@ -167,7 +194,10 @@ export default async function ProjectDashboard({ params, searchParams }: { param
       )}
 
       <div className="section">
-        <CrawlSettings projectId={id} crawlMaxPages={project.crawlMaxPages} />
+        <AuthSettings environments={envAuth} />
+      </div>
+      <div className="section">
+        <DeleteProject projectId={id} name={project.name} />
       </div>
     </Shell>
   );

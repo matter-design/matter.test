@@ -157,14 +157,18 @@ function headline(s: Record<Severity, number>, pages: number): string {
 
 /** Template names as a client would say them. */
 export const TEMPLATE_LABEL: Record<string, string> = {
-  home: "Home page",
-  plp: "Category page",
-  pdp: "Product page",
+  home: "Homepage",
+  plp: "Product listing",
+  pdp: "Product detail",
   search: "Search results",
   cart: "Cart",
   checkout: "Checkout",
   account: "Account",
+  login: "Login",
+  contact: "Contact us",
   blog: "Blog",
+  "blog-list": "Blog listing",
+  "blog-post": "Blog post",
   landing: "Content page",
   compare: "Compare",
   "not-found": "Not found page",

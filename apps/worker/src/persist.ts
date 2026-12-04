@@ -17,7 +17,16 @@ export async function persistSiteCheck(db: Db, runId: string, result: SiteCheckR
     if (result.pages.length) {
       await tx
         .insert(pages)
-        .values(result.pages.map((p) => ({ runId, url: p.url, status: p.status, depth: p.depth, meta: p.error ? { error: p.error } : null })))
+        .values(result.pages.map((p) => ({
+          runId,
+          url: p.url,
+          status: p.status,
+          depth: p.depth,
+          meta:
+            p.error || p.finalUrl || p.redirectStatus != null
+              ? { ...(p.error ? { error: p.error } : {}), ...(p.finalUrl ? { finalUrl: p.finalUrl } : {}), ...(p.redirectStatus != null ? { redirectStatus: p.redirectStatus } : {}) }
+              : null,
+        })))
         .onConflictDoNothing();
     }
 
@@ -112,6 +121,8 @@ export async function persistSiteCheck(db: Db, runId: string, result: SiteCheckR
           platformEvidence: result.platformEvidence,
           pages: result.pages.length,
           templates: result.templates,
+          keyPages: result.keyPages,
+          suggestedPages: result.suggestedPages,
           visual: result.visual ? { browsers: result.visual.browsers, viewports: result.visual.viewports, skippedBrowsers: result.visual.skippedBrowsers } : null,
           findings: result.findings.length,
           possiblyFixed: stale.length,
