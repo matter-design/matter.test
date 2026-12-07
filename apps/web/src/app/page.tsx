@@ -1,43 +1,60 @@
 import Link from "next/link";
-import { eq, sql } from "drizzle-orm";
-import { clients, findings, projects } from "@mattertest/db";
-import { db } from "@/lib/server";
+import { Shell } from "@/components/Shell";
+import { RunStatus } from "@/components/badges";
+import { listProjects, recentActivity } from "@/lib/queries";
+import { TRIGGER_LABEL, plural, timeAgo } from "@/lib/format";
+import { ProjectsBrowser } from "./ProjectsBrowser";
+import { NewProjectButton } from "./NewProjectDialog";
 
 export const dynamic = "force-dynamic";
 
+const KIND_LABEL: Record<string, string> = { "site-check": "Site check", ingest: "Read source", plan: "Test plan" };
+
 export default async function ProjectsPage() {
-  const rows = await db
-    .select({
-      id: projects.id,
-      name: projects.name,
-      client: clients.name,
-      platform: projects.platform,
-      status: projects.status,
-      openFindings: sql<number>`(select count(*)::int from ${findings} f where f.project_id = ${projects.id} and f.state in ('new','open'))`,
-    })
-    .from(projects)
-    .innerJoin(clients, eq(clients.id, projects.clientId))
-    .orderBy(projects.name);
+  const [cards, activity] = await Promise.all([listProjects(), recentActivity(8)]);
+  const active = cards.filter((c) => c.status === "active").length;
+  const running = activity.filter((a) => a.status === "running" || a.status === "queued").length;
 
   return (
-    <>
-      <div>
-        <h1>Projects</h1>
-        <p className="muted">{rows.length} projects</p>
+    <Shell active="projects">
+      <div className="page-head">
+        <div>
+          <h1>Projects</h1>
+          <p className="muted" style={{ margin: 0 }}>
+            {plural(active, "active client project")}
+            {running ? ` · ${plural(running, "check")} running or queued` : ""}
+          </p>
+        </div>
+        <div className="row">
+          <NewProjectButton />
+        </div>
       </div>
-      <div className="grid">
-        {rows.map((p) => (
-          <Link key={p.id} href={`/projects/${p.id}`} className="card" style={{ color: "inherit", textDecoration: "none" }}>
-            <div className="row" style={{ justifyContent: "space-between" }}>
-              <strong>{p.name}</strong>
-              <span className="pill">{p.platform}</span>
-            </div>
-            <p className="muted">{p.client} · {p.status}</p>
-            <p style={{ margin: 0 }}><strong>{p.openFindings}</strong> open findings</p>
-          </Link>
-        ))}
-        {rows.length === 0 && <p className="muted">No projects yet. Run <code>pnpm db:seed</code> to add a sample.</p>}
-      </div>
-    </>
+
+      <ProjectsBrowser cards={cards.map((c) => ({ ...c, lastCheck: c.lastCheck ? { status: c.lastCheck.status, at: c.lastCheck.at.toISOString() } : null }))} />
+
+      <section className="section">
+        <h2>Recent activity</h2>
+        <div className="table-wrap">
+          <table style={{ minWidth: 720 }}>
+            <thead>
+              <tr><th>Task</th><th>Project</th><th>Kind</th><th>Trigger</th><th>Status</th><th>When</th></tr>
+            </thead>
+            <tbody>
+              {activity.map((a) => (
+                <tr key={a.id}>
+                  <td><Link className="cell-link" href={a.kind === "ingest" || a.kind === "plan" ? `/projects/${a.projectId}/assets` : a.status === "done" ? `/runs/${a.id}` : `/projects/${a.projectId}`}>{a.title}</Link></td>
+                  <td>{a.projectName}</td>
+                  <td className="muted">{KIND_LABEL[a.kind] ?? a.kind}</td>
+                  <td className="muted">{TRIGGER_LABEL[a.trigger] ?? a.trigger}</td>
+                  <td><RunStatus status={a.status} /></td>
+                  <td className="muted">{timeAgo(a.finishedAt ?? a.createdAt)}</td>
+                </tr>
+              ))}
+              {activity.length === 0 && <tr><td colSpan={6} className="muted">Nothing has run yet. Set up a project to start its first check.</td></tr>}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </Shell>
   );
 }

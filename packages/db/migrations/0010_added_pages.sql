@@ -1,0 +1,1 @@
+ALTER TABLE "projects" ADD COLUMN "added_pages" jsonb DEFAULT '[]'::jsonb NOT NULL;

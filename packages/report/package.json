@@ -1,0 +1,22 @@
+{
+  "name": "@mattertest/report",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "sample": "tsx test/render-sample.ts"
+  },
+  "dependencies": {
+    "@mattertest/core": "workspace:*",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0"
+  },
+  "devDependencies": {
+    "@types/pngjs": "6.0.5"
+  }
+}

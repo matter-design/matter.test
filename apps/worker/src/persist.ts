@@ -1,7 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { findingFingerprint, type FindingInput } from "@mattertest/core";
 import { checkResults, findings, pages, projects, runs, tasks, type Db } from "@mattertest/db";
-import type { SiteCheckResult } from "@mattertest/checks";
+import { rate, type SiteCheckResult } from "@mattertest/checks";
 
 /**
  * Store a site-check result. Findings are upserted by fingerprint so the same issue
@@ -17,7 +17,16 @@ export async function persistSiteCheck(db: Db, runId: string, result: SiteCheckR
     if (result.pages.length) {
       await tx
         .insert(pages)
-        .values(result.pages.map((p) => ({ runId, url: p.url, status: p.status, depth: p.depth, meta: p.error ? { error: p.error } : null })))
+        .values(result.pages.map((p) => ({
+          runId,
+          url: p.url,
+          status: p.status,
+          depth: p.depth,
+          meta:
+            p.error || p.finalUrl || p.redirectStatus != null
+              ? { ...(p.error ? { error: p.error } : {}), ...(p.finalUrl ? { finalUrl: p.finalUrl } : {}), ...(p.redirectStatus != null ? { redirectStatus: p.redirectStatus } : {}) }
+              : null,
+        })))
         .onConflictDoNothing();
     }
 
@@ -29,6 +38,36 @@ export async function persistSiteCheck(db: Db, runId: string, result: SiteCheckR
       value: { pages: result.pages.length, templates: result.templates, platform: result.platform },
       pass: null,
     });
+
+    // One row per measured page and vital, so trends can be charted per URL.
+    const perfRows = result.perf.flatMap((m) =>
+      (["lcp", "cls", "tbt", "fcp", "ttfb"] as const)
+        .filter((k) => m[k] !== null)
+        .map((k) => ({ runId, category: "performance" as const, url: m.url, metric: k, value: { value: m[k], rating: rate(k, m[k]!), template: m.template, engine: m.engine, ...(k === "lcp" && m.observedLcp ? { observed: m.observedLcp } : {}) }, pass: rate(k, m[k]!) === "good" })),
+    );
+    const weightRows = result.perf.map((m) => ({
+      runId,
+      category: "performance" as const,
+      url: m.url,
+      metric: "weight",
+      value: { transferBytes: m.transferBytes, jsBytes: m.jsBytes, imageBytes: m.imageBytes, requests: m.requests, load: m.load, template: m.template },
+      pass: null,
+    }));
+    const extraRows = result.perf.flatMap((m) => [
+      ...(m.score !== null ? [{ runId, category: "performance" as const, url: m.url, metric: "lighthouse-score", value: { value: m.score, insights: m.insights, template: m.template }, pass: m.score >= 90 }] : []),
+      ...(m.interaction ? [{ runId, category: "performance" as const, url: m.url, metric: "interaction", value: { value: m.interaction.latency, target: m.interaction.target, rating: rate("interaction", m.interaction.latency), template: m.template }, pass: rate("interaction", m.interaction.latency) === "good" }] : []),
+    ]);
+    // One row per visual capture (page x browser x viewport) so the report can draw the cross-browser matrix.
+    const visualRows = (result.visual?.captures ?? []).map((c) => ({
+      runId,
+      category: "visual" as const,
+      url: c.url,
+      metric: "capture",
+      value: { ...c } as Record<string, unknown>,
+      pass: c.status === "error" ? null : c.status !== "changed" && c.overflowPx <= 1 && c.jsErrors.length === 0,
+    }));
+    const allPerf = [...perfRows, ...weightRows, ...extraRows, ...visualRows];
+    if (allPerf.length) await tx.insert(checkResults).values(allPerf);
 
     for (const f of dedupe(result.findings)) {
       const fp = findingFingerprint(f);
@@ -82,11 +121,17 @@ export async function persistSiteCheck(db: Db, runId: string, result: SiteCheckR
           platformEvidence: result.platformEvidence,
           pages: result.pages.length,
           templates: result.templates,
+          keyPages: result.keyPages,
+          suggestedPages: result.suggestedPages,
+          visual: result.visual ? { browsers: result.visual.browsers, viewports: result.visual.viewports, skippedBrowsers: result.visual.skippedBrowsers } : null,
           findings: result.findings.length,
           possiblyFixed: stale.length,
         },
       })
       .where(eq(runs.id, runId));
+
+    // A project leaves onboarding once its first check has finished.
+    await tx.update(projects).set({ status: "active" }).where(and(eq(projects.id, task.projectId), eq(projects.status, "onboarding")));
 
     if (result.platform !== "custom") {
       await tx.update(projects).set({ platform: result.platform }).where(and(eq(projects.id, task.projectId), eq(projects.platform, "custom")));

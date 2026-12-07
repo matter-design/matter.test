@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./platform": "./src/platform.ts"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -14,6 +15,13 @@
     "@axe-core/playwright": "^4.14.0",
     "@mattertest/core": "workspace:*",
     "cheerio": "^1.2.0",
-    "playwright": "1.63.0"
+    "chrome-launcher": "1.2.2",
+    "lighthouse": "13.5.0",
+    "pixelmatch": "7.2.0",
+    "playwright": "1.63.0",
+    "pngjs": "7.0.0"
+  },
+  "devDependencies": {
+    "@types/pngjs": "6.0.5"
   }
 }
