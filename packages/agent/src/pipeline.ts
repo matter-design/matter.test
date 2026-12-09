@@ -5,7 +5,7 @@ import { parseDocx, parseHtml, parseMarkdown, parsePdf, parseTranscript } from "
 import { fetchWebPage, type HostCheck } from "./web";
 import { EXTRACT_SYSTEM, PLAN_SYSTEM, extractUser, planUser, topUpUser, type KeptWork, type Passage, type PlanRequirement } from "./prompts";
 import { Extraction, PlanDraft, ScenarioTopUp, coverageGaps, criticalKeys, resolveExtraction, resolvePlan, resolveScenarios, storyGaps, type ChunkRefs, type CoverageGap } from "./schemas";
-import { addUsage, type StructuredModel } from "./claude";
+import { EXTRACT_MODEL, PLAN_MODEL, addUsage, type StructuredModel } from "./claude";
 
 export type ReadInput = {
   type: SourceType;
@@ -136,6 +136,7 @@ export async function extractRequirements(model: StructuredModel, ctx: ProjectCo
     guidelines: ctx.guidelines,
     user: extractUser({ ...ctx, sourceName: source.name, sourceType: source.type, sourceNote: source.note, passages }),
     effort: "high",
+    model: EXTRACT_MODEL,
   });
   return { ...resolveExtraction(res.data, refs), usage: res.usage, model: res.model };
 }
@@ -165,7 +166,7 @@ export async function draftPlan(
   const keptScenarios = (kept?.scenarios ?? []).map((sc) => ({ kind: sc.kind as "happy" | "negative" | "edge", priority: sc.priority as "P0", requirementKeys: sc.requirementKeys, storyRef: sc.storyRef }));
   const keys = requirements.map((r) => r.key);
   const known = new Set(keys);
-  const res = await model({ schema: PlanDraft, system: PLAN_SYSTEM, guidelines: ctx.guidelines, user: planUser(context), effort: "high" });
+  const res = await model({ schema: PlanDraft, system: PLAN_SYSTEM, guidelines: ctx.guidelines, user: planUser(context), effort: "high", model: PLAN_MODEL });
   const drafted = resolvePlan(res.data, known, refs, new Set(keptStories.map((x) => x.ref)));
   let usage = res.usage;
 
@@ -196,6 +197,7 @@ export async function draftPlan(
         gaps: before,
       }),
       effort: "medium",
+      model: PLAN_MODEL,
     });
     usage = addUsage(usage, top.usage);
     const added = resolveScenarios(top.data.scenarios, known, refs, storyRefs);

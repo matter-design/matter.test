@@ -17,12 +17,13 @@ import { scoreCase, type CaseScore, type ScoreInput } from "./score";
 const PLAN_CONTEXT_CHARS = 600_000;
 const key = (n: number) => `REQ-${String(n).padStart(2, "0")}`;
 
-type RunOutcome = ScoreInput & { usage: Usage; model: string };
+type RunOutcome = ScoreInput & { usage: Usage; models: { extract: string; plan: string } };
 
 /** Run the drafter over one case's sources and return what the scorer needs. */
 async function runCase(model: ReturnType<typeof claudeModel>, c: EvalCase): Promise<RunOutcome> {
   let usage = NO_USAGE;
-  let modelName = "";
+  let extractModel = "";
+  let planModel = "";
   const requirements: PlanInputRequirement[] = [];
   const questions: { question: string; why: string }[] = [];
   const planChunks: PlanInputChunk[] = [];
@@ -34,7 +35,7 @@ async function runCase(model: ReturnType<typeof claudeModel>, c: EvalCase): Prom
     const stored = chunks.map((ch) => ({ ...ch, id: `${s.name}#${ch.position}` }));
     const ex = await extractRequirements(model, { ...c.ctx, planName: c.ctx.planName, focus: c.ctx.focus }, { name: s.name, type: s.type, note: s.note }, stored);
     usage = addUsage(usage, ex.usage);
-    modelName = ex.model;
+    extractModel = ex.model;
     extractReport.unknownRefs += ex.report.unknownRefs;
     extractReport.droppedRequirements += ex.report.droppedRequirements;
     for (const r of ex.requirements) requirements.push({ key: key(n++), title: r.title, text: r.text, area: r.area, acceptanceCriteria: r.acceptanceCriteria, sourceChunkIds: r.sourceChunkIds });
@@ -48,7 +49,7 @@ async function runCase(model: ReturnType<typeof claudeModel>, c: EvalCase): Prom
 
   const plan = await draftPlan(model, c.ctx, requirements, shown, questions.map((q) => q.question));
   usage = addUsage(usage, plan.usage);
-  modelName = plan.model;
+  planModel = plan.model;
 
   return {
     requirements,
@@ -56,7 +57,7 @@ async function runCase(model: ReturnType<typeof claudeModel>, c: EvalCase): Prom
     extractReport,
     plan: { gaps: plan.plan.gaps, scenarios: plan.scenarios, stories: plan.stories, report: plan.report },
     usage,
-    model: modelName,
+    models: { extract: extractModel, plan: planModel },
   };
 }
 
@@ -70,7 +71,7 @@ async function main() {
   }
   const model = claudeModel();
   const started = new Date();
-  const results: { name: string; score: CaseScore; usage: Usage; model: string; error?: string }[] = [];
+  const results: { name: string; score: CaseScore; usage: Usage; models: { extract: string; plan: string }; error?: string }[] = [];
 
   for (const c of CASES) {
     process.stdout.write(`\n── ${c.name}\n`);
@@ -81,12 +82,12 @@ async function main() {
         const tag = ch.severity === "soft" ? "soft" : ch.severity === "invariant" ? "inv " : "req ";
         process.stdout.write(`   ${mark(ch.pass)} [${tag}] ${ch.label}${ch.detail ? ` — ${ch.detail}` : ""}\n`);
       }
-      process.stdout.write(`   score ${Math.round(score.score * 100)}%  ·  ${out.model}  ·  ${money(out.usage.costUsd)}  ·  ${score.ok ? "OK" : "FAIL"}\n`);
-      results.push({ name: c.name, score, usage: out.usage, model: out.model });
+      process.stdout.write(`   score ${Math.round(score.score * 100)}%  ·  ${out.models.extract} \u2192 ${out.models.plan}  ·  ${money(out.usage.costUsd)}  ·  ${score.ok ? "OK" : "FAIL"}\n`);
+      results.push({ name: c.name, score, usage: out.usage, models: out.models });
     } catch (e) {
       const msg = e instanceof AgentError || e instanceof Error ? e.message : String(e);
       process.stdout.write(`   ✗ run failed: ${msg}\n`);
-      results.push({ name: c.name, score: { checks: [], ok: false, score: 0, failed: [] }, usage: NO_USAGE, model: "", error: msg });
+      results.push({ name: c.name, score: { checks: [], ok: false, score: 0, failed: [] }, usage: NO_USAGE, models: { extract: "", plan: "" }, error: msg });
     }
   }
 
@@ -101,7 +102,7 @@ async function main() {
     passed,
     total: results.length,
     totalCostUsd: Number(totalCost.toFixed(4)),
-    cases: results.map((r) => ({ name: r.name, ok: r.score.ok, score: r.score.score, model: r.model, costUsd: Number(r.usage.costUsd.toFixed(4)), failed: r.score.failed.map((c) => ({ id: c.id, severity: c.severity, detail: c.detail })), error: r.error })),
+    cases: results.map((r) => ({ name: r.name, ok: r.score.ok, score: r.score.score, models: r.models, costUsd: Number(r.usage.costUsd.toFixed(4)), failed: r.score.failed.map((c) => ({ id: c.id, severity: c.severity, detail: c.detail })), error: r.error })),
   };
   const stamp = started.toISOString().replace(/[:.]/g, "-");
   writeFileSync(new URL(`./reports/${stamp}.json`, import.meta.url), JSON.stringify(report, null, 2));
