@@ -9,7 +9,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "fetch-model": "tsx scripts/fetch-model.ts"
+    "fetch-model": "tsx scripts/fetch-model.ts",
+    "eval": "tsx --env-file-if-exists=../../.env eval/run.ts"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "1.6.0",
