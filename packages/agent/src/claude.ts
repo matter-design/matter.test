@@ -4,6 +4,10 @@ import type { z } from "zod/v4";
 
 /** Model for extraction and planning. */
 export const AGENT_MODEL = process.env.AGENT_MODEL || "claude-opus-5-5";
+/** Extraction and classification: a smaller, cheaper model (override with EXTRACT_MODEL). */
+export const EXTRACT_MODEL = process.env.EXTRACT_MODEL || "claude-sonnet-5-5";
+/** Planning and edge-case reasoning: the strong model (override with PLAN_MODEL; falls back to AGENT_MODEL). */
+export const PLAN_MODEL = process.env.PLAN_MODEL || AGENT_MODEL;
 
 /** US$ per million tokens, for the agent-spend figure. Cache writes cost 1.25x input; reads 0.05x. */
 const PRICES: Record<string, { input: number; output: number; cacheRead: number }> = {
@@ -46,6 +50,8 @@ export type StructuredRequest<S extends z.ZodTypeAny> = {
   user: string;
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   maxTokens?: number;
+  /** Model id for this call; falls back to the StructuredModel's own default when unset. */
+  model?: string;
 };
 
 export type StructuredResult<T> = { data: T; usage: Usage; model: string };
@@ -68,9 +74,9 @@ export class AgentError extends Error {
  * and opts into server-side fallbacks so a classifier refusal is retried on Anthropic's recommended model.
  */
 export function claudeModel(client = new Anthropic({ maxRetries: 3 }), model = AGENT_MODEL): StructuredModel {
-  return async ({ schema, system, guidelines, user, effort = "high", maxTokens = 64000 }) => {
+  return async ({ schema, system, guidelines, user, effort = "high", maxTokens = 64000, model: perCall }) => {
     const stream = client.beta.messages.stream({
-      model,
+      model: perCall ?? model,
       max_tokens: maxTokens,
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
@@ -118,7 +124,7 @@ const hasCredentials = () => !!(process.env.ANTHROPIC_API_KEY || process.env.ANT
 /** Turn API failures into messages the Sources list can show. */
 function explain(e: unknown): Error {
   if (e instanceof Anthropic.AuthenticationError) return new AgentError("The worker's Anthropic API key was rejected. Check ANTHROPIC_API_KEY in .env and restart the worker.");
-  if (e instanceof Anthropic.PermissionDeniedError) return new AgentError(`This API key can't use ${AGENT_MODEL}. Check the key's workspace and model access.`);
+  if (e instanceof Anthropic.PermissionDeniedError) return new AgentError(`This API key can't use ${PLAN_MODEL} or ${EXTRACT_MODEL}. Check the key's workspace and model access.`);
   if (e instanceof Anthropic.RateLimitError) return new AgentError("Anthropic's rate limit was hit. Try again in a minute.");
   if (e instanceof Anthropic.APIConnectionError) return new AgentError("Couldn't reach the Anthropic API. Check the worker's network connection and try again.");
   if (e instanceof Anthropic.APIError) return new AgentError(`The Anthropic API returned an error (${e.status ?? "no status"}): ${e.message}`);

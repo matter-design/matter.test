@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import type Anthropic from "@anthropic-ai/sdk";
-import { AgentError, claudeModel, priceUsage, type StructuredModel, type StructuredRequest } from "../src/claude";
+import { AgentError, EXTRACT_MODEL, PLAN_MODEL, claudeModel, priceUsage, type StructuredModel, type StructuredRequest } from "../src/claude";
 import { draftPlan, extractRequirements, readSource } from "../src/pipeline";
 import { Extraction } from "../src/schemas";
 
@@ -40,6 +40,7 @@ describe("extractRequirements (model mocked)", () => {
     expect(user).toContain(`<passage id="c${stored.length}"`);
     expect(user).toContain('section="5. Promo codes and gift cards › 5.2 Invalid and expired codes"');
     expect(requests[0]!.system).toMatch(/testable behaviour/);
+    expect(requests[0]!.model).toBe(EXTRACT_MODEL);
 
     expect(res.requirements).toHaveLength(1);
     expect(res.requirements[0]!.sourceChunkIds).toEqual([stored.find((c) => c.text.includes("This code expired"))!.id]);
@@ -124,6 +125,8 @@ describe("draftPlan (model mocked)", () => {
     expect(requests[1]!.user).toContain("- S1: a positive scenario");
     expect(requests[1]!.user).not.toContain("Draft the test plan, scenarios and test cases.");
     expect(requests[1]!.effort).toBe("medium");
+    expect(requests[0]!.model).toBe(PLAN_MODEL);
+    expect(requests[1]!.model).toBe(PLAN_MODEL);
     expect(res.usage.costUsd).toBeCloseTo(0.016, 6);
   });
 
@@ -176,6 +179,12 @@ describe("claudeModel", () => {
     expect((p.output_config as { effort: string; format: { type: string } }).format.type).toBe("json_schema");
     expect((p.system as { cache_control: unknown }[])[0]!.cache_control).toEqual({ type: "ephemeral" });
     expect("temperature" in p).toBe(false);
+  });
+
+  it("uses the model given on the request over its default", async () => {
+    const { client, sent } = fakeClient({ content: [{ type: "text", text: JSON.stringify({ requirements: [], questions: [] }), citations: null }] as never });
+    await claudeModel(client)({ schema: Extraction, system: "s", user: "u", model: "claude-haiku-5-5" });
+    expect(sent[0]!.model).toBe("claude-haiku-5-5");
   });
 
   it("turns refusals, truncation and bad JSON into AgentErrors that keep the usage", async () => {
