@@ -12,3 +12,6 @@ playwright-report/
 .cache/
 /state.json
 .DS_Store
+
+# drafter eval run artifacts
+packages/agent/eval/reports/
