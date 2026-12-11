@@ -147,6 +147,27 @@ describe("draftPlan (model mocked)", () => {
     expect(left.plan.gaps).toEqual([{ key: "S1", missing: "negative" }, { key: "REQ-01", missing: "negative" }]);
     expect(left.report).toMatchObject({ gapsFound: 2, gapsFilled: 0 });
   });
+
+  it("loops the coverage top-up over multiple calls until the gaps close", async () => {
+    const chunks = [{ id: "k1", position: 0, sectionPath: "s", locator: {}, text: "Context", sourceName: "b.md", sourceType: "md" }];
+    const happy = (key: string, title: string) => ({ title, storyRef: "X", actor: "Shopper", situation: "s", outcome: "o", priority: "P0", kind: "happy", requirementKeys: [key], testCases: [{ title, preconditions: "", testData: "", steps: [{ action: "a", expected: "e" }], automationCandidate: true, chunkIds: ["c1"] }] });
+    const neg = (key: string, title: string) => ({ ...happy(key, title), kind: "negative" });
+    const { model, requests } = mockModel([
+      // Plan drafts a happy scenario for each critical requirement but no negatives, so two gaps remain.
+      { name: "p", summary: "s", scope: [], outOfScope: [], risks: [], criticalRequirements: [{ key: "REQ-01", why: "r" }, { key: "REQ-02", why: "r" }], stories: [], scenarios: [happy("REQ-01", "h1"), happy("REQ-02", "h2")] },
+      { scenarios: [neg("REQ-01", "n1")] }, // first top-up closes REQ-01's negative only
+      { scenarios: [neg("REQ-02", "n2")] }, // second top-up closes REQ-02's
+    ]);
+    const reqs = [
+      { key: "REQ-01", title: "t1", text: "x", area: null, acceptanceCriteria: [], sourceChunkIds: ["k1"] },
+      { key: "REQ-02", title: "t2", text: "y", area: null, acceptanceCriteria: [], sourceChunkIds: ["k1"] },
+    ];
+    const res = await draftPlan(model, ctx, reqs, chunks);
+    expect(requests).toHaveLength(3); // plan + two top-ups
+    expect(res.plan.gaps).toEqual([]);
+    expect(res.report).toMatchObject({ gapsFound: 2, gapsFilled: 2 });
+    expect(res.scenarios.filter((x) => x.kind === "negative")).toHaveLength(2);
+  });
 });
 
 /** A stand-in for the Anthropic client: `beta.messages.stream(params).finalMessage()`. */

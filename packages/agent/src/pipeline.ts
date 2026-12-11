@@ -182,7 +182,11 @@ export async function draftPlan(
   const before = gapsIn(drafted.scenarios);
   let scenarios = drafted.scenarios;
   let report = drafted.report;
-  if (before.length) {
+  // Fill coverage gaps with follow-up calls that draft only the missing scenarios. One pass can miss some, so
+  // repeat while gaps remain — stopping when coverage is complete, after MAX_TOPUP tries, or when a pass adds nothing.
+  const MAX_TOPUP = 3;
+  let remaining = before;
+  for (let attempt = 0; remaining.length && attempt < MAX_TOPUP; attempt++) {
     const top = await model({
       schema: ScenarioTopUp,
       system: PLAN_SYSTEM,
@@ -194,22 +198,24 @@ export async function draftPlan(
           ...(kept?.scenarios ?? []).map((x) => ({ title: `${x.title} (approved)`, kind: x.kind, requirementKeys: x.requirementKeys, storyRef: x.storyRef })),
           ...scenarios.map((x) => ({ title: x.title, kind: x.kind, requirementKeys: x.requirementKeys, storyRef: x.storyRef })),
         ],
-        gaps: before,
+        gaps: remaining,
       }),
       effort: "medium",
       model: PLAN_MODEL,
     });
     usage = addUsage(usage, top.usage);
     const added = resolveScenarios(top.data.scenarios, known, refs, storyRefs);
-    scenarios = [...scenarios, ...added.scenarios];
     report = {
       droppedScenarios: report.droppedScenarios + added.report.droppedScenarios,
       droppedTestCases: report.droppedTestCases + added.report.droppedTestCases,
       unknownRefs: report.unknownRefs + added.report.unknownRefs,
       unknownRequirements: report.unknownRequirements + added.report.unknownRequirements,
     };
+    if (!added.scenarios.length) break; // nothing usable came back; another identical ask won't help
+    scenarios = [...scenarios, ...added.scenarios];
+    remaining = gapsIn(scenarios);
   }
-  const gaps: CoverageGap[] = before.length ? gapsIn(scenarios) : [];
+  const gaps: CoverageGap[] = remaining;
   const criticalList = [...critical].sort().map((key) => ({ key, why: drafted.critical.find((c) => c.key === key)?.why ?? "Covered by a P0 or P1 scenario" }));
   return {
     plan: { ...drafted.plan, critical: criticalList, gaps },
