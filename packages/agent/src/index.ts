@@ -6,6 +6,7 @@ export * from "./web";
 export * from "./confluence";
 export * from "./jira";
 export * from "./guidelines";
+export * from "./retrieval";
 export * from "./schemas";
 export * from "./claude";
 export * from "./prompts";

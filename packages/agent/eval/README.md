@@ -33,3 +33,8 @@ model's wording varies. The scorer (`score.ts`) is pure and covered by `test/sco
 - Project QA guidelines are **not** applied here; the eval exercises the core drafter. Add a guidelines case
   if you want to measure their effect.
 - To add a case: drop a fixture in `../test/fixtures/`, add an entry to `CASES` with its expected topics.
+- The large case sets `retrieval: { minCharsToTrim: 20_000 }` so a moderate fixture still exercises the
+  retrieval path. **Production is unaffected** — the worker uses the real 60k threshold. The point of the case
+  is to confirm coverage stays complete when the context is trimmed, not to reproduce production's exact cutoff.
+- Retrieval trims plan *input*, not output. A pathologically dense brief (100+ requirements) will still blow the
+  plan's output budget — that's the separate planning-output lever, not a retrieval problem.

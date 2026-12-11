@@ -31,8 +31,11 @@ import {
   extractRequirements,
   loadGuidelines,
   readPageTree,
+  QUERY_PREFIX,
   readSource,
+  requirementQueryText,
   resolveRoot,
+  selectPassages,
   type ConfluenceConfig,
   type KeptWork,
   type QaGuidelines,
@@ -61,6 +64,8 @@ export type AgentDeps = {
 
 /** Most characters of source text shown to the planner before it falls back to only the cited passages (~150k tokens). */
 const PLAN_CONTEXT_CHARS = 600_000;
+/** Above this much source text, the plan retrieves the most relevant passages per requirement instead of sending them all (needs an embedder and stored vectors). */
+const RETRIEVAL_MIN_CHARS = 60_000;
 
 export async function start(db: Db, taskId: string, runId: string) {
   await db.update(runs).set({ status: "running", startedAt: new Date() }).where(eq(runs.id, runId));
@@ -611,10 +616,26 @@ export async function runPlan(db: Db, job: PlanJob, deps: AgentDeps) {
       .innerJoin(sources, eq(sources.id, sourceChunks.sourceId))
       .where(inArray(sourceChunks.sourceId, sourceIds))
       .orderBy(sources.createdAt, sourceChunks.position);
-    const cited = new Set(reqs.flatMap((x) => x.r.sourceChunkIds));
     const total = all.reduce((n, x) => n + x.c.text.length, 0);
-    const shown = total <= PLAN_CONTEXT_CHARS ? all : all.filter((x) => cited.has(x.c.id));
-    const chunks: PlanInputChunk[] = shown.map((x) => ({ ...x.c, sourceName: x.title ?? x.sourceName, sourceType: x.sourceType }));
+    const candidates = all.map((x) => ({ id: x.c.id, text: x.c.text, embedding: x.c.embedding, row: x }));
+    let chunks: PlanInputChunk[];
+    if (deps.embedder && total > RETRIEVAL_MIN_CHARS && candidates.some((c) => c.embedding && c.embedding.length)) {
+      // Retrieval: the plan sees the chunks each requirement cites plus the ones most similar to it, not whole sources.
+      const queries = await deps.embedder.embed(reqs.map((x) => QUERY_PREFIX + requirementQueryText({ title: x.r.title, text: x.r.text, acceptanceCriteria: x.r.acceptanceCriteria })));
+      const sel = selectPassages(
+        reqs.map((x) => ({ text: "", sourceChunkIds: x.r.sourceChunkIds })),
+        queries,
+        candidates,
+        { minCharsToTrim: RETRIEVAL_MIN_CHARS },
+      );
+      chunks = sel.chunks.map((c) => ({ ...c.row.c, sourceName: c.row.title ?? c.row.sourceName, sourceType: c.row.sourceType }));
+      log(`plan context: ${chunks.length}/${all.length} passages (${sel.retrieved ? sel.reason : "no trim"}, ${Math.round(sel.keptChars / 1000)}k/${Math.round(sel.totalChars / 1000)}k chars)`);
+    } else {
+      // No embedder, no vectors, or a small set: the original behaviour — everything, or cited-only when huge.
+      const cited = new Set(reqs.flatMap((x) => x.r.sourceChunkIds));
+      const shown = total <= PLAN_CONTEXT_CHARS ? all : all.filter((x) => cited.has(x.c.id));
+      chunks = shown.map((x) => ({ ...x.c, sourceName: x.title ?? x.sourceName, sourceType: x.sourceType }));
+    }
 
     const questions = await db.select({ q: clientQuestions.question }).from(clientQuestions).where(and(eq(clientQuestions.projectId, job.projectId), eq(clientQuestions.trackId, track.id), eq(clientQuestions.status, "open")));
     const ctx = { ...(await projectContext(db, job.projectId, deps)), planName: track.name, focus: track.focus };

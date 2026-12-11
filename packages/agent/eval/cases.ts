@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import type { SourceType } from "@mattertest/core";
 import type { ProjectContext } from "../src/pipeline";
+import type { SelectOptions } from "../src/retrieval";
 import type { Expectations } from "./score";
 
 export type SourceSpec = { name: string; type: SourceType; fixture: string; note?: string };
@@ -9,6 +10,8 @@ export type EvalCase = {
   ctx: Omit<ProjectContext, "guidelines">;
   sources: SourceSpec[];
   expect: Expectations;
+  /** Eval-only override so a moderate fixture still exercises the retrieval path (production uses the defaults). */
+  retrieval?: SelectOptions;
 };
 
 /** Load a fixture by name from the shared test fixtures. */
@@ -44,5 +47,16 @@ export const CASES: EvalCase[] = [
       // The speaker says "I'm not sure yet if we also do SMS" — a good run raises it as an open question.
       questions: { min: 1, mustAsk: ["sms"] },
     },
+  },
+  {
+    name: "Large multi-feature brief (retrieval)",
+    ctx: { project: "Storefront v3", client: "Northwind Outdoor", platform: "bigcommerce", siteUrl: "https://shop.test" },
+    sources: [{ name: "storefront-brief.md", type: "md", fixture: "large-brief.md" }],
+    expect: {
+      // Big enough to trip retrieval; the point is coverage still holds and the domains are all found on a trimmed context.
+      requirements: { min: 12, mustCover: ["return", "refund", "loyalty", "subscription", "bundle"] },
+      questions: { min: 0, mustAsk: [] },
+    },
+    retrieval: { minCharsToTrim: 20_000 },
   },
 ];
