@@ -368,3 +368,93 @@ export function artefactPath(uri: string): string {
   if (full !== root && !full.startsWith(root + sep)) throw new Error(`artefact path escapes the artefact folder: ${uri}`);
   return full;
 }
+
+/* ---------- Sanity flows (user-authored, runnable browser flows) ---------- */
+
+export const SANITY_ACTIONS = ["goto", "click", "hover", "fill", "select", "press", "expect_text", "expect_visible", "expect_url", "wait"] as const;
+export type SanityAction = (typeof SANITY_ACTIONS)[number];
+
+/** A precondition on a step. If it is not met at run time, the step is skipped (not failed) and the flow continues. */
+export const SANITY_CONDITION_KINDS = ["visible", "not_visible", "text", "url", "cart_empty", "cart_not_empty"] as const;
+export type SanityConditionKind = (typeof SANITY_CONDITION_KINDS)[number];
+export const SanityCondition = z.object({
+  /** visible: element/text is on screen; not_visible: it is absent; text: that text is present; url: current URL contains it. */
+  kind: z.enum(SANITY_CONDITION_KINDS),
+  /** The element label / text / URL fragment the condition tests. */
+  target: z.string().default(""),
+});
+export type SanityCondition = z.infer<typeof SanityCondition>;
+
+/** One compiled, runnable step. Elements are matched by visible text/label/role; `selector` is an optional CSS fallback. */
+export const SanityStep = z.object({
+  action: z.enum(SANITY_ACTIONS),
+  /** goto/expect_url: a path or URL. Otherwise the visible label/text/role name of the element. */
+  target: z.string().default(""),
+  /** fill value, select option, key to press, ms to wait, or the text/URL to expect. */
+  value: z.string().optional(),
+  /** Optional CSS or data-testid selector, used only when the visible label is ambiguous. */
+  selector: z.string().optional(),
+  /** The plain-English line this step was compiled from, kept for review. */
+  note: z.string().optional(),
+  /** Optional precondition from an "If …" instruction; when unmet the step is skipped, not failed. */
+  condition: SanityCondition.optional(),
+  /** Optional viewport scope from a "Desktop:"/"Mobile:" section; on the other viewport the step is skipped, not failed. */
+  viewport: z.enum(["desktop", "mobile"]).optional(),
+});
+export type SanityStep = z.infer<typeof SanityStep>;
+
+export const SANITY_FLOW_STATUSES = ["draft", "compiling", "ready", "failed"] as const;
+export type SanityFlowStatus = (typeof SANITY_FLOW_STATUSES)[number];
+
+/** Job: compile a sanity flow's plain-English source into runnable steps. */
+export const SanityCompileJob = z.object({
+  flowId: z.string().uuid(),
+  requestedBy: z.string().nullable().default(null),
+  /** When set, after a successful compile the worker starts this run on these viewports ("Save & re-run"). */
+  thenRun: z
+    .object({ runId: z.string().uuid(), viewports: z.array(z.enum(["desktop", "mobile"])).min(1) })
+    .nullable()
+    .default(null),
+});
+export type SanityCompileJob = z.infer<typeof SanityCompileJob>;
+
+/* ---------- Sanity flow runs ---------- */
+
+export const SANITY_VIEWPORTS = ["desktop", "mobile"] as const;
+export type SanityViewport = (typeof SANITY_VIEWPORTS)[number];
+export const SANITY_VIEWPORT_LABEL: Record<SanityViewport, string> = { desktop: "Desktop", mobile: "Mobile" };
+
+export type SanityStepStatus = "pass" | "fail" | "skipped";
+export type SanityStepResult = {
+  index: number;
+  action: SanityAction;
+  target: string;
+  status: SanityStepStatus;
+  detail?: string;
+  /** Artefact URI of the screenshot taken at this step. */
+  screenshot?: string;
+  ms?: number;
+};
+export type SanityViewportStatus = "pass" | "fail" | "error";
+export type SanityViewportResult = {
+  viewport: SanityViewport;
+  status: SanityViewportStatus;
+  steps: SanityStepResult[];
+  consoleErrors?: string[];
+  error?: string;
+  /** Artefact URI of the screen recording — kept only for a failed viewport. */
+  video?: string;
+};
+export const SANITY_RUN_STATUSES = ["running", "passed", "failed", "error", "aborted"] as const;
+export type SanityRunStatus = (typeof SANITY_RUN_STATUSES)[number];
+export type SanityRunSummary = { devicesPassed: number; devicesTotal: number };
+export type SanityRunProgress = { label: string; done: number; total: number };
+
+/** Job: run a compiled sanity flow on the chosen viewports (defaults to all). */
+export const SanityRunJob = z.object({
+  flowId: z.string().uuid(),
+  runId: z.string().uuid(),
+  viewports: z.array(z.enum(SANITY_VIEWPORTS)).min(1).default([...SANITY_VIEWPORTS]),
+  requestedBy: z.string().nullable().default(null),
+});
+export type SanityRunJob = z.infer<typeof SanityRunJob>;

@@ -8,6 +8,7 @@ export * from "./performance";
 export * from "./platform";
 export * from "./robots";
 export * from "./run";
+export * from "./sanity-run";
 export * from "./security";
 export * from "./seo";
 export * from "./visual";

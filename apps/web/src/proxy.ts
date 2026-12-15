@@ -10,7 +10,7 @@ export async function proxy(req: NextRequest) {
   const c = authConfig();
   if (c.disabled) return NextResponse.next();
   const { pathname, search } = req.nextUrl;
-  if (pathname === "/login" || pathname.startsWith("/auth/")) return NextResponse.next();
+  if (pathname === "/login" || pathname.startsWith("/auth/") || pathname.startsWith("/share/")) return NextResponse.next();
 
   const user = await verifySession(req.cookies.get(SESSION_COOKIE)?.value, c.secret, c.domain);
   if (user) return NextResponse.next();

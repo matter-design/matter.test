@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import type { CheckCategory, Platform } from "@mattertest/core";
-import { authProfiles, checkResults, clients, environments, findings, pages, projects, runs, tasks } from "@mattertest/db";
+import { authProfiles, checkResults, clients, environments, findings, pages, projects, runs, sanityFlowRuns, sanityFlows, tasks } from "@mattertest/db";
 import { db } from "@/lib/server";
 import { healthScore, type Health } from "@/lib/health";
 
@@ -208,4 +208,106 @@ export async function environmentAuth(projectId: string): Promise<EnvAuthRow[]> 
     .leftJoin(authProfiles, eq(authProfiles.id, environments.authProfileId))
     .where(eq(environments.projectId, projectId))
     .orderBy(environments.createdAt);
+}
+
+export type SanityFlowRow = { id: string; name: string; status: string; stepCount: number; environmentName: string; updatedAt: Date };
+
+/** Flows for a project's sanity-flows list, newest edit first. */
+export async function sanityFlowsForProject(projectId: string): Promise<SanityFlowRow[]> {
+  return db
+    .select({
+      id: sanityFlows.id,
+      name: sanityFlows.name,
+      status: sanityFlows.status,
+      updatedAt: sanityFlows.updatedAt,
+      environmentName: environments.name,
+      stepCount: sql<number>`coalesce(jsonb_array_length(${sanityFlows.steps}), 0)`,
+    })
+    .from(sanityFlows)
+    .innerJoin(environments, eq(environments.id, sanityFlows.environmentId))
+    .where(eq(sanityFlows.projectId, projectId))
+    .orderBy(desc(sanityFlows.updatedAt));
+}
+
+/** One flow with its environment's name and base URL. */
+export async function sanityFlow(id: string) {
+  const [row] = await db
+    .select({ flow: sanityFlows, environmentName: environments.name, baseUrl: environments.baseUrl })
+    .from(sanityFlows)
+    .innerJoin(environments, eq(environments.id, sanityFlows.environmentId))
+    .where(eq(sanityFlows.id, id));
+  return row ?? null;
+}
+
+/** A project's environments for the flow form, production first. */
+export async function projectEnvironments(projectId: string) {
+  return db
+    .select({ id: environments.id, name: environments.name })
+    .from(environments)
+    .where(eq(environments.projectId, projectId))
+    .orderBy(sql`${environments.name} = 'production' desc`, environments.createdAt);
+}
+
+/** One sanity-flow run with its flow name and project (for the results page). */
+export async function sanityRun(runId: string) {
+  const [row] = await db
+    .select({ run: sanityFlowRuns, flowName: sanityFlows.name, flowId: sanityFlows.id, projectId: sanityFlows.projectId })
+    .from(sanityFlowRuns)
+    .innerJoin(sanityFlows, eq(sanityFlows.id, sanityFlowRuns.flowId))
+    .where(eq(sanityFlowRuns.id, runId));
+  return row ?? null;
+}
+
+export type SanityRunListRow = { id: string; status: string; summary: { devicesPassed: number; devicesTotal: number } | null; createdAt: Date; finishedAt: Date | null };
+
+/** A flow's recent runs, newest first. */
+export async function sanityRunsForFlow(flowId: string, limit = 20): Promise<SanityRunListRow[]> {
+  return db
+    .select({ id: sanityFlowRuns.id, status: sanityFlowRuns.status, summary: sanityFlowRuns.summary, createdAt: sanityFlowRuns.createdAt, finishedAt: sanityFlowRuns.finishedAt })
+    .from(sanityFlowRuns)
+    .where(eq(sanityFlowRuns.flowId, flowId))
+    .orderBy(desc(sanityFlowRuns.createdAt))
+    .limit(limit);
+}
+
+
+/** Every sanity flow in a project with its latest run, for the project rollup report. */
+export async function sanityFlowsRollup(projectId: string) {
+  const flows = await db
+    .select({ id: sanityFlows.id, name: sanityFlows.name, status: sanityFlows.status })
+    .from(sanityFlows)
+    .where(eq(sanityFlows.projectId, projectId))
+    .orderBy(sanityFlows.name);
+  const rows = [];
+  for (const f of flows) {
+    const [latest] = await db
+      .select({ id: sanityFlowRuns.id, status: sanityFlowRuns.status, summary: sanityFlowRuns.summary, viewports: sanityFlowRuns.viewports, createdAt: sanityFlowRuns.createdAt, finishedAt: sanityFlowRuns.finishedAt })
+      .from(sanityFlowRuns)
+      .where(eq(sanityFlowRuns.flowId, f.id))
+      .orderBy(desc(sanityFlowRuns.createdAt))
+      .limit(1);
+    rows.push({ ...f, latest: latest ?? null });
+  }
+  return rows;
+}
+
+
+/** Resolve a public share token to the full report data (no auth — the unguessable token grants read access). */
+export async function sanityRunByShareToken(token: string) {
+  if (!token) return null;
+  const [row] = await db
+    .select({ run: sanityFlowRuns, flowName: sanityFlows.name, steps: sanityFlows.steps, projectName: projects.name, clientName: clients.name })
+    .from(sanityFlowRuns)
+    .innerJoin(sanityFlows, eq(sanityFlows.id, sanityFlowRuns.flowId))
+    .innerJoin(projects, eq(projects.id, sanityFlows.projectId))
+    .innerJoin(clients, eq(clients.id, projects.clientId))
+    .where(eq(sanityFlowRuns.shareToken, token));
+  return row ?? null;
+}
+
+/** Resolve a share token to its run id, for serving shared screenshots/recordings. */
+export async function sanityRunIdByShareToken(token: string): Promise<string | null> {
+  if (!token) return null;
+  const [row] = await db.select({ id: sanityFlowRuns.id }).from(sanityFlowRuns).where(eq(sanityFlowRuns.shareToken, token));
+  return row?.id ?? null;
 }

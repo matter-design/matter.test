@@ -2,7 +2,7 @@ import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { eq } from "drizzle-orm";
 import { chromium } from "playwright";
-import { ConfluenceJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SiteCheckJob, TrackJob } from "@mattertest/core";
+import { ConfluenceJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SanityCompileJob, SanityRunJob, SiteCheckJob, TrackJob } from "@mattertest/core";
 import { claudeModel, confluenceConfigFromEnv, embedderFromEnv, jiraConfigFromEnv } from "@mattertest/agent";
 import { runSiteCheck, type SiteCheckStep } from "@mattertest/checks";
 import { authProfiles, createDb, decryptSecret, environments, runs, tasks } from "@mattertest/db";
@@ -10,6 +10,7 @@ import { dbBaselineStore } from "./baselines";
 import { persistSiteCheck } from "./persist";
 import { progress, runConfluence, runIngest, runPlan, runTrack, type AgentDeps } from "./agent";
 import { runJiraExport, runJiraFindingsExport } from "./jira";
+import { runSanityCompile, runSanityRun } from "./sanity";
 
 const db = createDb();
 // Workers need maxRetriesPerRequest: null for blocking commands.
@@ -78,6 +79,7 @@ siteCheckWorker.on("completed", (job, r) => console.log(`[site-check] ${job.id} 
 siteCheckWorker.on("failed", (job, err) => console.error(`[site-check] ${job?.id} failed`, err.message));
 /* Agent jobs: ingest a source, then draft a plan. One at a time, so a big document doesn't run two model calls at once. */
 const agentQueue = new Queue(QUEUES.agent, { connection, defaultJobOptions: { attempts: 1, removeOnComplete: 500, removeOnFail: 500 } });
+const sanityQueue = new Queue(QUEUES.sanity, { connection, defaultJobOptions: { attempts: 1, removeOnComplete: 500, removeOnFail: 500 } });
 const embedder = embedderFromEnv();
 const confluence = confluenceConfigFromEnv();
 const agentDeps = (log: (m: string) => void): AgentDeps => ({
@@ -117,6 +119,18 @@ const jiraWorker = new Worker(
 );
 jiraWorker.on("completed", (job) => console.log(`[jira] ${job.name} ${job.id} done`));
 jiraWorker.on("failed", (job, err) => console.error(`[jira] ${job?.name} ${job?.id} failed`, err.message));
+
+const sanityWorker = new Worker(
+  QUEUES.sanity,
+  async (job) => {
+    if (job.name === "compile") return runSanityCompile(db, SanityCompileJob.parse(job.data), { model: claudeModel(), log: (m) => void job.log(m), queueRun: async (j) => void (await sanityQueue.add("run", j)) });
+    if (job.name === "run") return runSanityRun(db, SanityRunJob.parse(job.data), { browser, log: (m) => void job.log(m) });
+    throw new Error(`Unknown sanity job ${job.name}`);
+  },
+  { connection, concurrency: 1 },
+);
+sanityWorker.on("completed", (job) => console.log(`[sanity] ${job.name} ${job.id} done`));
+sanityWorker.on("failed", (job, err) => console.error(`[sanity] ${job?.name} ${job?.id} failed`, err.message));
 if (!process.env.ANTHROPIC_API_KEY && !process.env.ANTHROPIC_AUTH_TOKEN) console.warn("[agent] ANTHROPIC_API_KEY is not set: ingest and plan jobs will fail until it is.");
 console.log(
   "worker ready: listening on",

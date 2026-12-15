@@ -14,6 +14,11 @@ import {
 } from "drizzle-orm/pg-core";
 import {
   type ChunkLocator,
+  type SanityStep,
+  type SanityRunProgress,
+  type SanityRunSummary,
+  type SanityViewport,
+  type SanityViewportResult,
   type AddedPage,
   CHECK_CATEGORIES,
   FINDING_STATES,
@@ -442,3 +447,44 @@ export const baselines = pgTable("baselines", {
   approvedBy: text("approved_by"),
   createdAt: created(),
 });
+
+export const sanityFlows = pgTable(
+  "sanity_flows",
+  {
+    id: id(),
+    projectId: uuid("project_id").notNull().references(() => projects.id),
+    environmentId: uuid("environment_id").notNull().references(() => environments.id),
+    name: text("name").notNull(),
+    /** The plain-English instructions the user wrote. */
+    source: text("source").notNull().default(""),
+    /** Compiled, runnable steps. */
+    steps: jsonb("steps").$type<SanityStep[]>().notNull().default([]),
+    status: text("status").notNull().default("draft"), // SANITY_FLOW_STATUSES
+    error: text("error"),
+    createdBy: text("created_by"),
+    createdAt: created(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [index("sanity_flows_project_idx").on(t.projectId)],
+);
+
+export const sanityFlowRuns = pgTable(
+  "sanity_flow_runs",
+  {
+    id: id(),
+    flowId: uuid("flow_id").notNull().references(() => sanityFlows.id),
+    status: text("status").notNull().default("running"), // SANITY_RUN_STATUSES
+    startedAt: timestamp("started_at", { withTimezone: true }).notNull().defaultNow(),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    viewports: jsonb("viewports").$type<SanityViewport[]>().notNull().default(["desktop", "mobile"]),
+    notes: text("notes"), // tester-written notes / questions for the client, shown on the report
+    shareToken: text("share_token").unique(), // when set, the report is viewable at /share/sanity/<token> without sign-in
+    results: jsonb("results").$type<SanityViewportResult[]>().notNull().default([]),
+    summary: jsonb("summary").$type<SanityRunSummary>(),
+    progress: jsonb("progress").$type<SanityRunProgress>(),
+    error: text("error"),
+    createdBy: text("created_by"),
+    createdAt: created(),
+  },
+  (t) => [index("sanity_flow_runs_flow_idx").on(t.flowId, t.createdAt)],
+);
