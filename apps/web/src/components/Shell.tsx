@@ -7,7 +7,7 @@ import { activeJobs } from "@/lib/queries";
 import { RunningJobs, type SidebarJob } from "@/components/RunningJobs";
 import type { Progress } from "@/components/RunProgress";
 
-export type NavKey = "projects" | "dashboard" | "checks" | "assets" | "review";
+export type NavKey = "projects" | "dashboard" | "checks" | "assets" | "sanity" | "review";
 
 export interface ShellProject {
   id: string;
@@ -30,6 +30,7 @@ export async function Shell({ active, project, children }: { active: NavKey; pro
     items.push({ key: "dashboard", label: "Dashboard", href: `/projects/${project.id}` });
     if (project.latestRunId) items.push({ key: "checks", label: "Website checks", href: `/runs/${project.latestRunId}` });
     items.push({ key: "assets", label: "Test assets", href: `/projects/${project.id}/assets` });
+    items.push({ key: "sanity", label: "Sanity flows", href: `/projects/${project.id}/sanity` });
     items.push({ key: "review", label: "Review inbox", href: `/projects/${project.id}/review`, badge: toReview || undefined });
   }
   const spentPct = spend.budget > 0 ? Math.min(100, Math.round((spend.spent / spend.budget) * 100)) : 0;
