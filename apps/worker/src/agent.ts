@@ -50,6 +50,8 @@ import {
 export type AgentDeps = {
   model: StructuredModel;
   embedder: Embedder | null;
+  /** Per-project model ids from app/project settings; undefined = the EXTRACT_MODEL/PLAN_MODEL defaults. */
+  models?: { extract: string; plan: string };
   fetch?: typeof fetch;
   /** Matter Design's QA guidelines; defaults to reading docs/qa-guidelines.md fresh on each job. */
   guidelines?: () => Promise<QaGuidelines | null>;
@@ -155,7 +157,7 @@ type Extracted = { usage: Usage; requirements: number; questions: number; droppe
  * whatever that plan had from the source before. Requirement numbers continue across the project.
  */
 async function extractInto(db: Db, deps: AgentDeps, ctx: ProjectContext, source: Source, track: Track, chunks: StoredChunk[], title?: string): Promise<Extracted> {
-  const extracted = await extractRequirements(deps.model, { ...ctx, planName: track.name, focus: track.focus }, { name: title ?? source.meta.title ?? source.name, type: source.type, note: source.meta.note }, chunks);
+  const extracted = await extractRequirements(deps.model, { ...ctx, planName: track.name, focus: track.focus }, { name: title ?? source.meta.title ?? source.name, type: source.type, note: source.meta.note }, chunks, deps.models?.extract);
   await db.delete(requirements).where(and(eq(requirements.sourceId, source.id), eq(requirements.trackId, track.id)));
   await db.delete(clientQuestions).where(and(eq(clientQuestions.sourceId, source.id), eq(clientQuestions.trackId, track.id)));
   // Requirement numbers count within the test plan (shown as TP1-REQ-01).
@@ -699,6 +701,7 @@ export async function runPlan(db: Db, job: PlanJob, deps: AgentDeps) {
       questions.map((q) => q.q),
       [...new Map(all.filter((x) => x.note).map((x) => [x.c.sourceId, { source: x.title ?? x.sourceName, note: x.note! }])).values()],
       kept,
+      deps.models?.plan,
     );
     usage = drafted.usage;
 

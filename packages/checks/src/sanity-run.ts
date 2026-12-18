@@ -14,8 +14,11 @@ const IGNORED_CONSOLE = [
 const isNoise = (t: string) => IGNORED_CONSOLE.some((re) => re.test(t));
 
 const MENU_TOGGLE_SEL = '[aria-label*="menu" i], [aria-label*="navigation" i], .menu-toggle, .hamburger, .nav-icon, .wpmm-button, [class*="menu-toggle"], [class*="nav-toggle"], [class*="hamburger"]';
-const STEP_TIMEOUT = 10_000;
-const GOTO_TIMEOUT = 30_000;
+const DEFAULT_STEP_TIMEOUT = 10_000;
+const DEFAULT_GOTO_TIMEOUT = 30_000;
+// Per-run overridable (set at runSanityFlow entry). The sanity worker runs one flow at a time, so module-level is safe.
+let STEP_TIMEOUT = DEFAULT_STEP_TIMEOUT;
+let GOTO_TIMEOUT = DEFAULT_GOTO_TIMEOUT;
 const SETTLE_TIMEOUT = 5_000;
 const SHOT_SETTLE = 300; // ms to let dynamic UI settle before a per-step screenshot
 const STEP_RETRIES = 2; // extra attempts for a failing step (transient flakiness)
@@ -39,6 +42,10 @@ export type SanityRunOptions = {
   videoMode?: SanityVideoMode;
   /** Extra attempts for a failing step (default STEP_RETRIES). */
   stepRetries?: number;
+  /** Per-step element timeout, ms (default 10000). */
+  stepTimeoutMs?: number;
+  /** Page navigation timeout, ms (default 30000). */
+  gotoTimeoutMs?: number;
 };
 export type SanityRunResult = { status: "pass" | "fail" | "error"; steps: SanityStepResult[]; consoleErrors: string[]; error?: string; video?: string };
 
@@ -369,6 +376,8 @@ async function shot(page: Page, el?: Locator): Promise<Buffer> {
 
 /** Run one flow on one viewport. Stops at the first failed step and marks the rest skipped; never throws. */
 export async function runSanityFlow(browser: Browser, steps: SanityStep[], o: SanityRunOptions): Promise<SanityRunResult> {
+  STEP_TIMEOUT = o.stepTimeoutMs ?? DEFAULT_STEP_TIMEOUT;
+  GOTO_TIMEOUT = o.gotoTimeoutMs ?? DEFAULT_GOTO_TIMEOUT;
   const vp = VP[o.viewport];
   const consoleErrors: string[] = [];
   const results: SanityStepResult[] = [];

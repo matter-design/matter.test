@@ -127,7 +127,7 @@ export type ProjectContext = {
 };
 
 /** Ask Claude for the requirements and client questions in one source. */
-export async function extractRequirements(model: StructuredModel, ctx: ProjectContext, source: { name: string; type: string; note?: string | null }, chunks: StoredChunk[]) {
+export async function extractRequirements(model: StructuredModel, ctx: ProjectContext, source: { name: string; type: string; note?: string | null }, chunks: StoredChunk[], extractModel: string = EXTRACT_MODEL) {
   const { refs } = refChunks(chunks);
   const passages: Passage[] = chunks.map((c, i) => ({ ref: `c${i + 1}`, sourceName: source.name, sourceType: source.type, sectionPath: c.sectionPath, locator: c.locator, text: c.text }));
   const res = await model({
@@ -136,7 +136,7 @@ export async function extractRequirements(model: StructuredModel, ctx: ProjectCo
     guidelines: ctx.guidelines,
     user: extractUser({ ...ctx, sourceName: source.name, sourceType: source.type, sourceNote: source.note, passages }),
     effort: "high",
-    model: EXTRACT_MODEL,
+    model: extractModel,
   });
   return { ...resolveExtraction(res.data, refs), usage: res.usage, model: res.model };
 }
@@ -156,6 +156,7 @@ export async function draftPlan(
   openQuestions: string[] = [],
   sourceNotes: { source: string; note: string }[] = [],
   kept: KeptWork | null = null,
+  planModel: string = PLAN_MODEL,
 ) {
   const { refs, refOf } = refChunks(chunks);
   const passages: Passage[] = chunks.map((c) => ({ ref: refOf.get(c.id)!, sourceName: c.sourceName, sourceType: c.sourceType, sectionPath: c.sectionPath, locator: c.locator, text: c.text }));
@@ -166,7 +167,7 @@ export async function draftPlan(
   const keptScenarios = (kept?.scenarios ?? []).map((sc) => ({ kind: sc.kind as "happy" | "negative" | "edge", priority: sc.priority as "P0", requirementKeys: sc.requirementKeys, storyRef: sc.storyRef }));
   const keys = requirements.map((r) => r.key);
   const known = new Set(keys);
-  const res = await model({ schema: PlanDraft, system: PLAN_SYSTEM, guidelines: ctx.guidelines, user: planUser(context), effort: "high", model: PLAN_MODEL });
+  const res = await model({ schema: PlanDraft, system: PLAN_SYSTEM, guidelines: ctx.guidelines, user: planUser(context), effort: "high", model: planModel });
   const drafted = resolvePlan(res.data, known, refs, new Set(keptStories.map((x) => x.ref)));
   let usage = res.usage;
 
@@ -201,7 +202,7 @@ export async function draftPlan(
         gaps: remaining,
       }),
       effort: "medium",
-      model: PLAN_MODEL,
+      model: planModel,
     });
     usage = addUsage(usage, top.usage);
     const added = resolveScenarios(top.data.scenarios, known, refs, storyRefs);

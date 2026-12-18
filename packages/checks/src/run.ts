@@ -20,6 +20,8 @@ export interface SiteCheckOptions {
   concurrency?: number;
   delayMs?: number;
   userAgent?: string;
+  /** axe tags for the accessibility scan; defaults to WCAG 2.2 AA. */
+  wcagTags?: string[];
   /** Playwright storageState for a signed-in crawl + checks. Omitted = anonymous (default). */
   storageState?: import("playwright").BrowserContextOptions["storageState"];
   respectRobots?: boolean;
@@ -272,7 +274,7 @@ export async function runSiteCheck(browser: Browser, o: SiteCheckOptions): Promi
       step("accessibility", `Accessibility: ${p.label} (${i + 1} of ${sample.length})`, i, sample.length);
       try {
         await pg.goto(p.url, { waitUntil: "load", timeout: 30_000 });
-        findings.push(...(await axeFindings(pg)));
+        findings.push(...(await axeFindings(pg, o.wcagTags)));
       } catch (e) {
         log(`axe failed on ${p.url}: ${(e as Error).message}`);
       }

@@ -42,7 +42,7 @@ export async function runSanityCompile(db: Db, job: SanityCompileJob, deps: Sani
   }
 }
 
-async function projectEffective(db: Db, projectId: string): Promise<AppSettings> {
+export async function projectEffective(db: Db, projectId: string): Promise<AppSettings> {
   const [row] = await db.select().from(appSettings).limit(1);
   const app = { ...DEFAULT_APP_SETTINGS, ...((row?.config as Partial<AppSettings>) ?? {}) };
   const [p] = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId));
@@ -90,7 +90,7 @@ export async function runSanityRun(db: Db, job: SanityRunJob, deps: SanityRunDep
         await rename(srcPath, artefactPath(uri)).catch(async () => { await copyFile(srcPath, artefactPath(uri)); });
         return uri;
       };
-      const r = await runSanityFlow(deps.browser, flow.steps, { baseUrl, viewport, storageState, userAgent: cfg.crawlUserAgent || process.env.CRAWL_USER_AGENT, onShot, onStep, videoMode: cfg.sanityVideoMode, stepRetries: cfg.sanityStepRetries, ...(record ? { recordVideoDir, onVideo } : {}) });
+      const r = await runSanityFlow(deps.browser, flow.steps, { baseUrl, viewport, storageState, userAgent: cfg.crawlUserAgent || process.env.CRAWL_USER_AGENT, onShot, onStep, videoMode: cfg.sanityVideoMode, stepRetries: cfg.sanityStepRetries, stepTimeoutMs: cfg.sanityStepTimeoutMs, gotoTimeoutMs: cfg.sanityGotoTimeoutMs, ...(record ? { recordVideoDir, onVideo } : {}) });
       results.push({ viewport, status: r.status, steps: r.steps, consoleErrors: r.consoleErrors, ...(r.error ? { error: r.error } : {}), ...(r.video ? { video: r.video } : {}) });
     }
     const devicesTotal = results.length;

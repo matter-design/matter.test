@@ -4,13 +4,13 @@ import { eq } from "drizzle-orm";
 import { chromium } from "playwright";
 import { ConfluenceJob, FigmaCompareJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SanityCompileJob, SanityRunJob, SiteCheckJob, TrackJob } from "@mattertest/core";
 import { claudeModel, confluenceConfigFromEnv, embedderFromEnv, jiraConfigFromEnv } from "@mattertest/agent";
-import { capturePageText, runSiteCheck, type SiteCheckStep } from "@mattertest/checks";
-import { authProfiles, createDb, decryptSecret, environments, runs, tasks } from "@mattertest/db";
+import { capturePageText, runSiteCheck, wcagTagsForTarget, type SiteCheckStep } from "@mattertest/checks";
+import { authProfiles, createDb, decryptSecret, environments, runs, sources, tasks } from "@mattertest/db";
 import { dbBaselineStore } from "./baselines";
 import { persistSiteCheck } from "./persist";
 import { progress, runConfluence, runIngest, runPlan, runTrack, type AgentDeps } from "./agent";
 import { runJiraExport, runJiraFindingsExport } from "./jira";
-import { runSanityCompile, runSanityRun } from "./sanity";
+import { projectEffective, runSanityCompile, runSanityRun } from "./sanity";
 import { runFigmaCompare } from "./figma-compare";
 
 const db = createDb();
@@ -47,6 +47,8 @@ const siteCheckWorker = new Worker(
         }
       }
     }
+    const [tk] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, data.taskId));
+    const cfg = await projectEffective(db, tk!.projectId);
     try {
       const result = await runSiteCheck(browser, {
         baseUrl: data.baseUrl,
@@ -54,9 +56,10 @@ const siteCheckWorker = new Worker(
         maxPages: data.maxPages,
         addedPages: data.addedPages,
         storageState,
-        concurrency: Number(process.env.CRAWL_CONCURRENCY ?? 4),
-        delayMs: Number(process.env.CRAWL_DELAY_MS ?? 250),
-        userAgent: process.env.CRAWL_USER_AGENT,
+        concurrency: cfg.crawlConcurrency,
+        delayMs: cfg.crawlDelayMs,
+        userAgent: cfg.crawlUserAgent || process.env.CRAWL_USER_AGENT,
+        wcagTags: wcagTagsForTarget(cfg.wcagTarget),
         visual: { store: dbBaselineStore(db, data.environmentId, data.runId) },
         onProgress: (msg) => void job.log(msg),
         onStep: (s) => report(s),
@@ -95,7 +98,17 @@ const agentDeps = (log: (m: string) => void): AgentDeps => ({
 const agentWorker = new Worker(
   QUEUES.agent,
   async (job) => {
-    const deps = agentDeps((m) => void job.log(m));
+    let deps = agentDeps((m) => void job.log(m));
+    // Apply the project's effective settings: gate embeddings and pick the extract/plan models.
+    let projectId: string | null = null;
+    if (job.name === "ingest") { const [src] = await db.select({ projectId: sources.projectId }).from(sources).where(eq(sources.id, IngestJob.parse(job.data).sourceId)); projectId = src?.projectId ?? null; }
+    else if (job.name === "plan") projectId = PlanJob.parse(job.data).projectId;
+    else if (job.name === "confluence") projectId = ConfluenceJob.parse(job.data).projectId;
+    else if (job.name === "track") projectId = TrackJob.parse(job.data).projectId;
+    if (projectId) {
+      const cfg = await projectEffective(db, projectId);
+      deps = { ...deps, embedder: cfg.embeddingsEnabled ? deps.embedder : null, models: { extract: cfg.extractModel, plan: cfg.planModel } };
+    }
     if (job.name === "ingest") return runIngest(db, IngestJob.parse(job.data), deps);
     if (job.name === "plan") return runPlan(db, PlanJob.parse(job.data), deps);
     if (job.name === "confluence") return runConfluence(db, ConfluenceJob.parse(job.data), deps);
