@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { Shell } from "@/components/Shell";
 import { AutoRefresh } from "@/components/AutoRefresh";
-import { latestSiteCheck, projectWithClient, sanityFlow, sanityRunsForFlow } from "@/lib/queries";
+import { getProjectSettings, latestSiteCheck, projectWithClient, sanityFlow, sanityRunsForFlow } from "@/lib/queries";
 import { timeAgo } from "@/lib/format";
 import { recompileSanityFlow, runSanityFlowNow } from "../actions";
 import { ACTION_LABEL, stepText } from "@/lib/sanityStep";
@@ -14,7 +14,7 @@ const RUN_LABEL: Record<string, string> = { running: "Running…", passed: "Pass
 
 export default async function Page({ params }: { params: Promise<{ id: string; flowId: string }> }) {
   const { id, flowId } = await params;
-  const [row, flowRow, latest, runs] = await Promise.all([projectWithClient(id), sanityFlow(flowId), latestSiteCheck(id), sanityRunsForFlow(flowId)]);
+  const [row, flowRow, latest, runs, projCfg] = await Promise.all([projectWithClient(id), sanityFlow(flowId), latestSiteCheck(id), sanityRunsForFlow(flowId), getProjectSettings(id)]);
   if (!row || !flowRow || flowRow.flow.projectId !== id) notFound();
   const { project, client } = row;
   const flow = flowRow.flow;
@@ -48,8 +48,8 @@ export default async function Page({ params }: { params: Promise<{ id: string; f
             {flow.status === "ready" && flow.steps.length > 0 ? (
               <form action={runNow} style={{ display: "flex", gap: 14, alignItems: "center", flexWrap: "wrap" }}>
                 <span className="small muted">Run on:</span>
-                <label className="small" style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" name="viewports" value="desktop" defaultChecked /> Desktop</label>
-                <label className="small" style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" name="viewports" value="mobile" defaultChecked /> Mobile</label>
+                <label className="small" style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" name="viewports" value="desktop" defaultChecked={projCfg.effective.sanityDefaultViewports.includes("desktop")} /> Desktop</label>
+                <label className="small" style={{ display: "flex", gap: 6, alignItems: "center" }}><input type="checkbox" name="viewports" value="mobile" defaultChecked={projCfg.effective.sanityDefaultViewports.includes("mobile")} /> Mobile</label>
                 <button type="submit" className="btn btn-dark btn-sm">Run</button>
               </form>
             ) : null}

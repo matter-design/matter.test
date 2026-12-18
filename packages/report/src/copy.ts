@@ -20,6 +20,7 @@ export const CATEGORY_COPY: Partial<Record<CheckCategory, { label: string; intro
   security: { label: "Security basics", intro: "Passive checks of the protections a browser receives from the site. We did not attempt to break in." },
   platform: { label: "Platform", intro: "Checks specific to the store platform: catalogue, domain and setup mistakes we commonly see at launch." },
   visual: { label: "Browsers and devices", intro: "Key pages opened in Chrome, Firefox and Safari on a phone, tablet and desktop screen, compared with the last approved look and checked for problems that only show up in one browser." },
+  design: { label: "Design (Figma)", intro: "The implemented page compared field-by-field against its Figma design: labels, fields, option lists and states that differ from the spec." },
 };
 
 const RULES: Record<string, RuleCopy> = {

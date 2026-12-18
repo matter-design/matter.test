@@ -12,4 +12,5 @@ export * from "./sanity-run";
 export * from "./security";
 export * from "./seo";
 export * from "./visual";
+export * from "./figma-capture";
 export * from "./key-pages";

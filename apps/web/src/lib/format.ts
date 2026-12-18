@@ -17,6 +17,7 @@ export const CATEGORY_LABEL: Record<CheckCategory, string> = {
   accessibility: "Accessibility (WCAG 2.2 AA)",
   security: "Security hygiene",
   visual: "Visual and browsers",
+  design: "Design (Figma)",
   reporting: "Reporting",
   platform: "Platform pack",
 } as Record<CheckCategory, string>;

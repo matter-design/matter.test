@@ -5,6 +5,7 @@ export * from "./loom";
 export * from "./web";
 export * from "./confluence";
 export * from "./jira";
+export * from "./figma";
 export * from "./guidelines";
 export * from "./retrieval";
 export * from "./schemas";

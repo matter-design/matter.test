@@ -144,3 +144,43 @@ function dedupe(list: FindingInput[]): FindingInput[] {
   for (const f of list) seen.set(findingFingerprint(f), f);
   return [...seen.values()];
 }
+
+
+/** Store figma-compare divergences as "design" findings on a run (upsert by fingerprint, like site-check). */
+export async function persistFigmaCompare(
+  db: Db,
+  runId: string,
+  list: FindingInput[],
+  meta: { summary: Record<string, unknown>; costUsd: number; inputTokens: number; outputTokens: number },
+) {
+  const [run] = await db.select({ taskId: runs.taskId }).from(runs).where(eq(runs.id, runId));
+  if (!run) throw new Error(`run ${runId} not found`);
+  const [task] = await db.select({ projectId: tasks.projectId }).from(tasks).where(eq(tasks.id, run.taskId));
+  if (!task) throw new Error(`task ${run.taskId} not found`);
+
+  await db.transaction(async (tx) => {
+    for (const f of dedupe(list)) {
+      const fp = findingFingerprint(f);
+      await tx
+        .insert(findings)
+        .values({ projectId: task.projectId, firstRunId: runId, lastRunId: runId, category: f.category, rule: f.rule, severity: f.severity, title: f.title, url: f.url, detail: f.detail, wcag: f.wcag, selector: f.selector, evidence: f.evidence, fingerprint: fp })
+        .onConflictDoUpdate({
+          target: [findings.projectId, findings.fingerprint],
+          set: {
+            lastRunId: runId,
+            severity: f.severity,
+            title: f.title,
+            detail: f.detail,
+            evidence: f.evidence,
+            occurrences: sql`${findings.occurrences} + 1`,
+            state: sql`CASE WHEN ${findings.state} = 'fixed' THEN 'open'::finding_state ELSE ${findings.state} END`,
+            updatedAt: new Date(),
+          },
+        });
+    }
+    await tx
+      .update(runs)
+      .set({ status: "done", finishedAt: new Date(), summary: meta.summary, costUsd: meta.costUsd.toFixed(4), inputTokens: meta.inputTokens, outputTokens: meta.outputTokens })
+      .where(eq(runs.id, runId));
+  });
+}

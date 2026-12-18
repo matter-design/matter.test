@@ -4,8 +4,8 @@ import { eq } from "drizzle-orm";
 import type { Browser, BrowserContextOptions } from "playwright";
 import { compileSanityFlow, type StructuredModel } from "@mattertest/agent";
 import { runSanityFlow } from "@mattertest/checks";
-import { SANITY_VIEWPORTS, artefactPath, type SanityCompileJob, type SanityRunJob, type SanityRunSummary, type SanityStep, type SanityViewportResult } from "@mattertest/core";
-import { authProfiles, decryptSecret, environments, projects, sanityFlowRuns, sanityFlows, type Db } from "@mattertest/db";
+import { DEFAULT_APP_SETTINGS, SANITY_VIEWPORTS, artefactPath, effectiveSettings, type AppSettings, type ProjectSettings, type SanityCompileJob, type SanityRunJob, type SanityRunSummary, type SanityStep, type SanityViewportResult } from "@mattertest/core";
+import { appSettings, authProfiles, decryptSecret, environments, projects, sanityFlowRuns, sanityFlows, type Db } from "@mattertest/db";
 
 /** The base URL a run uses: the flow's environment URL, else the project's production (then any) environment URL. */
 async function resolveBaseUrl(db: Db, projectId: string, envBaseUrl: string | null | undefined): Promise<string> {
@@ -42,6 +42,13 @@ export async function runSanityCompile(db: Db, job: SanityCompileJob, deps: Sani
   }
 }
 
+async function projectEffective(db: Db, projectId: string): Promise<AppSettings> {
+  const [row] = await db.select().from(appSettings).limit(1);
+  const app = { ...DEFAULT_APP_SETTINGS, ...((row?.config as Partial<AppSettings>) ?? {}) };
+  const [p] = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId));
+  return effectiveSettings(app, (p?.settings as ProjectSettings) ?? {});
+}
+
 export type SanityRunDeps = { browser: Browser; log?: (m: string) => void };
 
 /** Run a compiled flow on desktop and mobile, saving per-step results and screenshots. Never throws. */
@@ -58,6 +65,8 @@ export async function runSanityRun(db: Db, job: SanityRunJob, deps: SanityRunDep
       const [ap] = await db.select().from(authProfiles).where(eq(authProfiles.id, env.authProfileId));
       if (ap?.sessionCipher) { try { storageState = JSON.parse(decryptSecret(ap.sessionCipher)); } catch (e) { log(`auth session unavailable, running logged out: ${(e as Error).message}`); } }
     }
+    const cfg = await projectEffective(db, flow.projectId);
+    const record = cfg.sanityVideoMode !== "off";
     const results: SanityViewportResult[] = [];
     const vps = job.viewports && job.viewports.length ? job.viewports : SANITY_VIEWPORTS;
     const totalSteps = flow.steps.length * vps.length;
@@ -75,13 +84,13 @@ export async function runSanityRun(db: Db, job: SanityRunJob, deps: SanityRunDep
         await db.update(sanityFlowRuns).set({ progress: { label, done: vi * flow.steps.length + done, total: totalSteps } }).where(eq(sanityFlowRuns.id, job.runId));
       };
       const recordVideoDir = artefactPath(`sanity/${job.runId}`);
-      await mkdir(recordVideoDir, { recursive: true });
+      if (record) await mkdir(recordVideoDir, { recursive: true });
       const onVideo = async (vp: typeof viewport, srcPath: string) => {
         const uri = `sanity/${job.runId}/${vp}.webm`;
         await rename(srcPath, artefactPath(uri)).catch(async () => { await copyFile(srcPath, artefactPath(uri)); });
         return uri;
       };
-      const r = await runSanityFlow(deps.browser, flow.steps, { baseUrl, viewport, storageState, userAgent: process.env.CRAWL_USER_AGENT, onShot, onStep, recordVideoDir, onVideo });
+      const r = await runSanityFlow(deps.browser, flow.steps, { baseUrl, viewport, storageState, userAgent: cfg.crawlUserAgent || process.env.CRAWL_USER_AGENT, onShot, onStep, videoMode: cfg.sanityVideoMode, stepRetries: cfg.sanityStepRetries, ...(record ? { recordVideoDir, onVideo } : {}) });
       results.push({ viewport, status: r.status, steps: r.steps, consoleErrors: r.consoleErrors, ...(r.error ? { error: r.error } : {}), ...(r.video ? { video: r.video } : {}) });
     }
     const devicesTotal = results.length;

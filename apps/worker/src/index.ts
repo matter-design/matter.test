@@ -2,15 +2,16 @@ import { Queue, Worker } from "bullmq";
 import { Redis } from "ioredis";
 import { eq } from "drizzle-orm";
 import { chromium } from "playwright";
-import { ConfluenceJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SanityCompileJob, SanityRunJob, SiteCheckJob, TrackJob } from "@mattertest/core";
+import { ConfluenceJob, FigmaCompareJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SanityCompileJob, SanityRunJob, SiteCheckJob, TrackJob } from "@mattertest/core";
 import { claudeModel, confluenceConfigFromEnv, embedderFromEnv, jiraConfigFromEnv } from "@mattertest/agent";
-import { runSiteCheck, type SiteCheckStep } from "@mattertest/checks";
+import { capturePageText, runSiteCheck, type SiteCheckStep } from "@mattertest/checks";
 import { authProfiles, createDb, decryptSecret, environments, runs, tasks } from "@mattertest/db";
 import { dbBaselineStore } from "./baselines";
 import { persistSiteCheck } from "./persist";
 import { progress, runConfluence, runIngest, runPlan, runTrack, type AgentDeps } from "./agent";
 import { runJiraExport, runJiraFindingsExport } from "./jira";
 import { runSanityCompile, runSanityRun } from "./sanity";
+import { runFigmaCompare } from "./figma-compare";
 
 const db = createDb();
 // Workers need maxRetriesPerRequest: null for blocking commands.
@@ -125,6 +126,7 @@ const sanityWorker = new Worker(
   async (job) => {
     if (job.name === "compile") return runSanityCompile(db, SanityCompileJob.parse(job.data), { model: claudeModel(), log: (m) => void job.log(m), queueRun: async (j) => void (await sanityQueue.add("run", j)) });
     if (job.name === "run") return runSanityRun(db, SanityRunJob.parse(job.data), { browser, log: (m) => void job.log(m) });
+    if (job.name === "figma-compare") return runFigmaCompare(db, FigmaCompareJob.parse(job.data), { browser, model: claudeModel(), capturePage: (u) => capturePageText(browser, u), log: (m) => void job.log(m) });
     throw new Error(`Unknown sanity job ${job.name}`);
   },
   { connection, concurrency: 1 },

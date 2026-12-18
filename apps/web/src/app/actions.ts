@@ -10,7 +10,7 @@ import { detectPlatform } from "@mattertest/checks/platform";
 import { authProfiles, baselines, clientQuestions, clients, encryptSecret, environments, findings, hasAppSecret, healEvents, planTracks, projects, requirements, runs, sources, tasks, testPlans } from "@mattertest/db";
 import { requireUser } from "@/lib/auth";
 import { CRAWL_PAGES, ENVIRONMENT_NAMES } from "@/lib/environments";
-import { db, jiraQueue, siteCheckQueue } from "@/lib/server";
+import { db, jiraQueue, sanityQueue, siteCheckQueue } from "@/lib/server";
 
 /** What "Start check" runs. Stored on the task so the report knows which areas were covered. */
 const CATEGORIES: CheckCategory[] = ["crawl", "links", "seo", "security", "accessibility", "performance", "platform", "visual"];
@@ -405,4 +405,47 @@ export async function exportFindingsToJira(_prev: JiraExportResult, formData: Fo
   revalidatePath(`/projects/${row.projectId}`);
   revalidatePath(`/runs/${runId.data}`);
   return { ok: `Queued an Epic with ${categories.length} Task${categories.length === 1 ? "" : "s"}. It appears under Recent runs.` };
+}
+
+
+const FigmaInput = z.object({
+  figmaUrl: z.string().url("Enter a valid Figma URL"),
+  pageUrl: z.string().url("Enter a valid page URL"),
+  environmentId: z.string().uuid().optional(),
+});
+
+/** "Compare design" on the Design QA page: queue a figma-compare against the given page. */
+export async function startFigmaCompare(projectId: string, formData: FormData): Promise<void> {
+  const user = await requireUser();
+  const base = `/projects/${projectId}/design`;
+  const fail = (m: string): never => redirect(`${base}?error=${encodeURIComponent(m)}`);
+  const envRaw = String(formData.get("environmentId") ?? "").trim();
+  const parsed = FigmaInput.safeParse({
+    figmaUrl: String(formData.get("figmaUrl") ?? "").trim(),
+    pageUrl: String(formData.get("pageUrl") ?? "").trim(),
+    environmentId: envRaw || undefined,
+  });
+  if (!parsed.success) return fail(parsed.error.issues[0]?.message ?? "Check the Figma and page URLs.");
+  const { figmaUrl, pageUrl } = parsed.data;
+
+  let environmentId: string | null = null;
+  if (parsed.data.environmentId) {
+    const [env] = await db.select({ id: environments.id }).from(environments).where(and(eq(environments.id, parsed.data.environmentId), eq(environments.projectId, projectId)));
+    if (!env) return fail("That environment isn't in this project.");
+    environmentId = env.id;
+  }
+
+  const when = new Date().toLocaleString("en-AU", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", hour12: true });
+  const [task] = await db.insert(tasks).values({ projectId, kind: "triage", trigger: "manual", title: `Design compare: ${when}`, params: { figmaUrl, pageUrl, requestedBy: user.email } }).returning();
+  const [run] = await db.insert(runs).values({ taskId: task!.id, environmentId }).returning();
+  try {
+    await sanityQueue().add("figma-compare", { taskId: task!.id, runId: run!.id, environmentId, figmaUrl, pageUrl, requestedBy: user.email });
+  } catch {
+    const message = "Could not reach the job queue (is Redis running?)";
+    await db.update(runs).set({ status: "failed", finishedAt: new Date(), summary: { error: message } }).where(eq(runs.id, run!.id));
+    await db.update(tasks).set({ status: "failed" }).where(eq(tasks.id, task!.id));
+    return fail(message);
+  }
+  revalidatePath(base);
+  redirect(base);
 }

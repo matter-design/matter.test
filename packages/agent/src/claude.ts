@@ -48,6 +48,8 @@ export type StructuredRequest<S extends z.ZodTypeAny> = {
   /** Matter Design's QA guidelines, sent as a second system block after the fixed instructions (both cached). */
   guidelines?: string | null;
   user: string;
+  /** Optional images (e.g. a rendered Figma node) sent alongside the user text in the same message. */
+  images?: { mediaType: string; dataB64: string }[];
   effort?: "low" | "medium" | "high" | "xhigh" | "max";
   maxTokens?: number;
   /** Model id for this call; falls back to the StructuredModel's own default when unset. */
@@ -74,7 +76,11 @@ export class AgentError extends Error {
  * and opts into server-side fallbacks so a classifier refusal is retried on Anthropic's recommended model.
  */
 export function claudeModel(client = new Anthropic({ maxRetries: 3 }), model = AGENT_MODEL): StructuredModel {
-  return async ({ schema, system, guidelines, user, effort = "high", maxTokens = 64000, model: perCall }) => {
+  return async ({ schema, system, guidelines, user, images, effort = "high", maxTokens = 64000, model: perCall }) => {
+    const content: Anthropic.Beta.BetaContentBlockParam[] = [
+      { type: "text", text: user },
+      ...(images ?? []).map((im): Anthropic.Beta.BetaContentBlockParam => ({ type: "image", source: { type: "base64", media_type: im.mediaType as "image/png" | "image/jpeg" | "image/gif" | "image/webp", data: im.dataB64 } })),
+    ];
     const stream = client.beta.messages.stream({
       model: perCall ?? model,
       max_tokens: maxTokens,
@@ -83,7 +89,7 @@ export function claudeModel(client = new Anthropic({ maxRetries: 3 }), model = A
       thinking: { type: "adaptive" },
       output_config: { effort, format: zodOutputFormat(schema) },
       system: systemBlocks(system, guidelines),
-      messages: [{ role: "user", content: user }],
+      messages: [{ role: "user", content }],
     });
     let msg: Anthropic.Beta.BetaMessage;
     try {

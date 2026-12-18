@@ -7,7 +7,7 @@ import { z } from "zod";
 export const PLATFORMS = ["bigcommerce", "shopify", "wordpress", "laravel", "nextjs", "custom"] as const;
 export type Platform = (typeof PLATFORMS)[number];
 
-/** The nine website-check categories from the spec. */
+/** The website-check categories from the spec. */
 export const CHECK_CATEGORIES = [
   "crawl",
   "links",
@@ -16,6 +16,7 @@ export const CHECK_CATEGORIES = [
   "accessibility",
   "security",
   "visual",
+  "design",
   "reporting",
   "platform",
 ] as const;
@@ -424,6 +425,59 @@ export const SANITY_VIEWPORTS = ["desktop", "mobile"] as const;
 export type SanityViewport = (typeof SANITY_VIEWPORTS)[number];
 export const SANITY_VIEWPORT_LABEL: Record<SanityViewport, string> = { desktop: "Desktop", mobile: "Mobile" };
 
+/* ---------- App settings (instance-wide configuration) ---------- */
+
+export type SanityVideoMode = "off" | "on_failure" | "always";
+export const SANITY_VIDEO_MODE_LABEL: Record<SanityVideoMode, string> = { off: "Off", on_failure: "On failure", always: "Always" };
+export type WcagTarget = "2.2-A" | "2.2-AA" | "2.2-AAA";
+export const WCAG_TARGET_LABEL: Record<WcagTarget, string> = { "2.2-A": "WCAG 2.2 — Level A", "2.2-AA": "WCAG 2.2 — Level AA", "2.2-AAA": "WCAG 2.2 — Level AAA" };
+
+/** Instance-wide settings; a project may override a subset. Stored as one row; missing keys fall back to DEFAULT_APP_SETTINGS. */
+export type AppSettings = {
+  // AI & budget
+  extractModel: string;
+  planModel: string;
+  embeddingsEnabled: boolean;
+  monthlyBudgetUsd: number | null;
+  // scanning
+  wcagTarget: WcagTarget;
+  crawlConcurrency: number;
+  crawlDelayMs: number;
+  crawlUserAgent: string;
+  // sanity flows
+  sanityDefaultViewports: SanityViewport[];
+  sanityVideoMode: SanityVideoMode;
+  sanityStepTimeoutMs: number;
+  sanityGotoTimeoutMs: number;
+  sanityStepRetries: number;
+  shareLinksEnabled: boolean;
+};
+
+/** Per-project overrides of a subset of AppSettings. A key that is absent inherits the app default. */
+export type ProjectSettings = Partial<Pick<AppSettings, "sanityDefaultViewports" | "sanityVideoMode" | "wcagTarget" | "shareLinksEnabled">>;
+
+/** Effective settings for a project: app defaults with the project's overrides applied. */
+export function effectiveSettings(app: AppSettings, project: ProjectSettings | null | undefined): AppSettings {
+  return { ...app, ...(project ?? {}) };
+}
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  extractModel: "claude-sonnet-5-5",
+  planModel: "claude-opus-5-5",
+  embeddingsEnabled: true,
+  monthlyBudgetUsd: null,
+  wcagTarget: "2.2-AA",
+  crawlConcurrency: 4,
+  crawlDelayMs: 250,
+  crawlUserAgent: "",
+  sanityDefaultViewports: ["desktop", "mobile"],
+  sanityVideoMode: "on_failure",
+  sanityStepTimeoutMs: 10_000,
+  sanityGotoTimeoutMs: 30_000,
+  sanityStepRetries: 2,
+  shareLinksEnabled: true,
+};
+
 export type SanityStepStatus = "pass" | "fail" | "skipped";
 export type SanityStepResult = {
   index: number;
@@ -458,3 +512,16 @@ export const SanityRunJob = z.object({
   requestedBy: z.string().nullable().default(null),
 });
 export type SanityRunJob = z.infer<typeof SanityRunJob>;
+
+/** Job: compare a Figma design node against a live page, producing design findings on a run. */
+export const FigmaCompareJob = z.object({
+  taskId: z.string().uuid(),
+  runId: z.string().uuid(),
+  environmentId: z.string().uuid().nullable().default(null),
+  /** A figma.com design link; should deep-link to the node (contain node-id=...). */
+  figmaUrl: z.string().url(),
+  /** The live/staging page URL implementing that design. */
+  pageUrl: z.string().url(),
+  requestedBy: z.string().nullable().default(null),
+});
+export type FigmaCompareJob = z.infer<typeof FigmaCompareJob>;

@@ -17,6 +17,8 @@ import {
   type SanityStep,
   type SanityRunProgress,
   type SanityRunSummary,
+  type AppSettings,
+  type ProjectSettings,
   type SanityViewport,
   type SanityViewportResult,
   type AddedPage,
@@ -62,6 +64,8 @@ export const projects = pgTable("projects", {
   /** The team's standing instructions to the agent when it reads sources and drafts plans (focus, scope, priorities). */
   agentInstructions: text("agent_instructions"),
   status: text("status").notNull().default("onboarding"),
+  /** Per-project overrides of app settings; absent keys inherit the app default. */
+  settings: jsonb("settings").$type<ProjectSettings>().notNull().default({}),
   createdAt: created(),
 });
 
@@ -488,3 +492,11 @@ export const sanityFlowRuns = pgTable(
   },
   (t) => [index("sanity_flow_runs_flow_idx").on(t.flowId, t.createdAt)],
 );
+
+
+/** Instance-wide settings — a single row (id = 'app'). config holds a partial AppSettings; defaults fill the rest. */
+export const appSettings = pgTable("app_settings", {
+  id: text("id").primaryKey().default("app"),
+  config: jsonb("config").$type<Partial<AppSettings>>().notNull().default({}),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+});

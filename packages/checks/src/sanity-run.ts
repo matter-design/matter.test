@@ -1,5 +1,5 @@
 import type { Browser, BrowserContextOptions, Locator, Page } from "playwright";
-import type { SanityCondition, SanityStep, SanityStepResult, SanityViewport } from "@mattertest/core";
+import type { SanityCondition, SanityStep, SanityStepResult, SanityVideoMode, SanityViewport } from "@mattertest/core";
 import { newContext } from "./browser-shim";
 
 const VP: Record<SanityViewport, { width: number; height: number; mobile: boolean }> = {
@@ -33,8 +33,12 @@ export type SanityRunOptions = {
   onStep?: (done: number, total: number) => void | Promise<void>;
   /** If set, record a video of this viewport into this directory. */
   recordVideoDir?: string;
-  /** Persist the recording (called only on failure with the saved file path); returns the stored URI. */
+  /** Persist the recording (called with the saved file path when kept); returns the stored URI. */
   onVideo?: (viewport: SanityViewport, srcPath: string) => Promise<string | undefined>;
+  /** off | on_failure (default) | always — decides whether a passing run's recording is kept. */
+  videoMode?: SanityVideoMode;
+  /** Extra attempts for a failing step (default STEP_RETRIES). */
+  stepRetries?: number;
 };
 export type SanityRunResult = { status: "pass" | "fail" | "error"; steps: SanityStepResult[]; consoleErrors: string[]; error?: string; video?: string };
 
@@ -416,7 +420,8 @@ export async function runSanityFlow(browser: Browser, steps: SanityStep[], o: Sa
         let ok = false;
         let attempts = 0;
         let lastErr: unknown;
-        for (let attempt = 0; attempt <= STEP_RETRIES; attempt++) {
+        const maxRetries = o.stepRetries ?? STEP_RETRIES;
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
           attempts = attempt + 1;
           try {
             // Before a retry, clear overlays/menus and let the page settle — most flakiness is transient.
@@ -443,9 +448,10 @@ export async function runSanityFlow(browser: Browser, steps: SanityStep[], o: Sa
   }
   let video: string | undefined;
   if (rec) {
+    const keep = status === "fail" || o.videoMode === "always";
     try {
-      if (status === "fail" && o.onVideo) { const p = await rec.path(); video = await o.onVideo(o.viewport, p); }
-      else { await rec.delete(); } // keep only failures
+      if (keep && o.onVideo) { const p = await rec.path(); video = await o.onVideo(o.viewport, p); }
+      else { await rec.delete(); }
     } catch { /* recording is best-effort */ }
   }
   return { status, steps: results, consoleErrors, ...(video ? { video } : {}) };

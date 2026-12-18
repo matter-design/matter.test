@@ -1,7 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, isNull, sql } from "drizzle-orm";
-import type { CheckCategory, Platform } from "@mattertest/core";
-import { authProfiles, checkResults, clients, environments, findings, pages, projects, runs, sanityFlowRuns, sanityFlows, tasks } from "@mattertest/db";
+import { DEFAULT_APP_SETTINGS, effectiveSettings, type AppSettings, type CheckCategory, type Platform, type ProjectSettings } from "@mattertest/core";
+import { appSettings, authProfiles, checkResults, clients, environments, findings, pages, projects, runs, sanityFlowRuns, sanityFlows, tasks } from "@mattertest/db";
 import { db } from "@/lib/server";
 import { healthScore, type Health } from "@/lib/health";
 
@@ -310,4 +310,20 @@ export async function sanityRunIdByShareToken(token: string): Promise<string | n
   if (!token) return null;
   const [row] = await db.select({ id: sanityFlowRuns.id }).from(sanityFlowRuns).where(eq(sanityFlowRuns.shareToken, token));
   return row?.id ?? null;
+}
+
+
+/** Instance-wide settings merged over defaults (missing keys fall back). */
+export async function getAppSettings(): Promise<AppSettings> {
+  const [row] = await db.select().from(appSettings).limit(1);
+  return { ...DEFAULT_APP_SETTINGS, ...((row?.config as Partial<AppSettings>) ?? {}) };
+}
+
+
+/** A project's effective settings (app defaults overlaid with the project's overrides) plus the raw overrides. */
+export async function getProjectSettings(projectId: string): Promise<{ effective: AppSettings; overrides: ProjectSettings }> {
+  const app = await getAppSettings();
+  const [p] = await db.select({ settings: projects.settings }).from(projects).where(eq(projects.id, projectId));
+  const overrides = (p?.settings ?? {}) as ProjectSettings;
+  return { effective: effectiveSettings(app, overrides), overrides };
 }
