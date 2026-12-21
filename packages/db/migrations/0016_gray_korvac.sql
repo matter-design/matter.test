@@ -1,0 +1,2 @@
+ALTER TYPE "public"."check_category" ADD VALUE IF NOT EXISTS 'design' BEFORE 'reporting';--> statement-breakpoint
+ALTER TABLE "projects" ADD COLUMN IF NOT EXISTS "settings" jsonb DEFAULT '{}'::jsonb NOT NULL;
