@@ -5,6 +5,15 @@ import type { FindingInput, Severity } from "@mattertest/core";
 /** WCAG 2.2 Level AA by default (A + AA rules across 2.0, 2.1 and 2.2). */
 export const WCAG_22_AA_TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"];
 
+/** axe tag set for a WCAG target level (A / AA / AAA across 2.0, 2.1 and 2.2). */
+export function wcagTagsForTarget(target: string): string[] {
+  const A = ["wcag2a", "wcag21a", "wcag22a"];
+  const AA = [...A, "wcag2aa", "wcag21aa", "wcag22aa"];
+  if (target === "2.2-A") return A;
+  if (target === "2.2-AAA") return [...AA, "wcag2aaa", "wcag21aaa"];
+  return AA; // 2.2-AA (default)
+}
+
 const IMPACT_TO_SEVERITY: Record<string, Severity> = { critical: "critical", serious: "high", moderate: "medium", minor: "low" };
 
 /** "wcag412" -> "4.1.2" */
