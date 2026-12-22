@@ -188,6 +188,7 @@ const FigmaDiffFinding = z.object({
   detail: z.string().describe('What the design shows vs. what the page shows.'),
   figmaNode: z.string().nullable(),
   selector: z.string().nullable().describe("A page selector or region, when known."),
+  pageAnchor: z.string().nullable().describe("A short exact snippet copied from the PAGE's visible text (above) that sits at or nearest this issue, so it can be located on the page and highlighted. Null when the issue is about something absent from the page (nothing to point at)."),
 });
 export const FigmaDiff = z.object({
   matches: z.number().int().describe("How many checked items matched."),
@@ -203,6 +204,7 @@ const DIFF_SYSTEM = [
   "If the design image is a long page and its lower text is too small to read, only report divergences you are confident about.",
   "Severity: missing/extra field or missing required marker => high; wrong label/option list => medium; minor copy/style => low.",
   "Set figmaNode/selector to null when you can't attribute precisely. Count genuine matches in `matches`.",
+  "For pageAnchor, copy a short exact phrase from the PAGE visible-text list that marks where the issue is on the page (e.g. the button or heading text), so it can be found and highlighted. Use null when the issue is that something is missing from the page.",
 ].join("\n");
 
 /** One structured, vision model call: the design IMAGE vs the page's text. */

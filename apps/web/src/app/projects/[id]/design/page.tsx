@@ -1,9 +1,9 @@
 import { notFound } from "next/navigation";
-import { and, desc, eq } from "drizzle-orm";
+import { and, desc, eq, sql } from "drizzle-orm";
 import { Shell } from "@/components/Shell";
 import { db } from "@/lib/server";
 import { latestSiteCheck, projectWithClient } from "@/lib/queries";
-import { environments as environmentsTable, findings as findingsTable } from "@mattertest/db";
+import { environments as environmentsTable, findings as findingsTable, runs as runsTable, tasks as tasksTable } from "@mattertest/db";
 import { startFigmaCompare } from "@/app/actions";
 
 export const dynamic = "force-dynamic";
@@ -15,14 +15,25 @@ export default async function Page({ params, searchParams }: { params: Promise<{
   const { project, client } = row;
   const error = (await searchParams).error;
 
-  const [envs, designFindings] = await Promise.all([
+  const [envs, designFindings, figmaRuns] = await Promise.all([
     db.select({ id: environmentsTable.id, name: environmentsTable.name, baseUrl: environmentsTable.baseUrl }).from(environmentsTable).where(eq(environmentsTable.projectId, id)),
-    db.select({ id: findingsTable.id, rule: findingsTable.rule, severity: findingsTable.severity, title: findingsTable.title, url: findingsTable.url, detail: findingsTable.detail, state: findingsTable.state, updatedAt: findingsTable.updatedAt })
+    db.select({ id: findingsTable.id, rule: findingsTable.rule, severity: findingsTable.severity, title: findingsTable.title, url: findingsTable.url, detail: findingsTable.detail, state: findingsTable.state, evidence: findingsTable.evidence, updatedAt: findingsTable.updatedAt })
       .from(findingsTable)
       .where(and(eq(findingsTable.projectId, id), eq(findingsTable.category, "design")))
       .orderBy(desc(findingsTable.updatedAt))
       .limit(50),
+    db.select({ summary: runsTable.summary, createdAt: runsTable.createdAt, status: runsTable.status })
+      .from(runsTable)
+      .innerJoin(tasksTable, eq(tasksTable.id, runsTable.taskId))
+      .where(and(eq(tasksTable.projectId, id), eq(tasksTable.kind, "triage"), sql`${tasksTable.params} ->> 'figmaUrl' is not null`))
+      .orderBy(desc(runsTable.createdAt))
+      .limit(1),
   ]);
+
+  const fig = figmaRuns[0]?.summary as { designShot?: string; pageShot?: string; matches?: number; findings?: number; pageUrl?: string } | undefined;
+  const figWhen = figmaRuns[0]?.createdAt ? new Date(figmaRuns[0].createdAt).toLocaleString("en-AU", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }) : null;
+  const shotBox = { flex: 1, minWidth: 240, border: "1px solid var(--rule)", borderRadius: 6, overflow: "hidden" } as const;
+  const shotImg = { width: "100%", height: "auto", maxHeight: 520, objectFit: "contain" as const, display: "block", background: "var(--panel,#fff)" };
 
   const start = startFigmaCompare.bind(null, id);
 
@@ -57,6 +68,28 @@ export default async function Page({ params, searchParams }: { params: Promise<{
         <p className="small muted" style={{ marginTop: 10 }}>Needs <code>FIGMA_TOKEN</code> set on the worker. The compare is semantic (labels, fields, options), not a pixel diff.</p>
       </section>
 
+      {fig && (fig.designShot || fig.pageShot) ? (
+        <section className="panel" style={{ marginTop: 16 }}>
+          <div className="section-head"><h2 style={{ fontSize: 16 }}>Latest comparison</h2></div>
+          <p className="small muted" style={{ marginTop: 0 }}>{figWhen ? `${figWhen} · ` : ""}{typeof fig.matches === "number" ? `${fig.matches} matches` : ""}{typeof fig.findings === "number" ? ` · ${fig.findings} issue${fig.findings === 1 ? "" : "s"}` : ""}</p>
+          <div style={{ display: "flex", gap: 16, flexWrap: "wrap" }}>
+            {fig.designShot ? (
+              <div style={shotBox}>
+                <div className="small muted" style={{ padding: "6px 10px", borderBottom: "1px solid var(--rule)" }}>Design (Figma)</div>
+                <a href={`/artefacts/${fig.designShot}`} target="_blank" rel="noreferrer"><img src={`/artefacts/${fig.designShot}`} alt="Figma design" style={shotImg} /></a>
+              </div>
+            ) : null}
+            {fig.pageShot ? (
+              <div style={shotBox}>
+                <div className="small muted" style={{ padding: "6px 10px", borderBottom: "1px solid var(--rule)" }}>Live page{fig.pageUrl ? ` — ${fig.pageUrl}` : ""}</div>
+                <a href={`/artefacts/${fig.pageShot}`} target="_blank" rel="noreferrer"><img src={`/artefacts/${fig.pageShot}`} alt="Live page" style={shotImg} /></a>
+              </div>
+            ) : null}
+          </div>
+          <p className="small muted" style={{ marginTop: 8 }}>Issues found on the page are <b>outlined and numbered</b> on the live screenshot. Click an image to open it full size. The design may be downscaled to fit; a single frame is sharper.</p>
+        </section>
+      ) : null}
+
       <section className="panel" style={{ marginTop: 16 }}>
         <div className="section-head"><h2 style={{ fontSize: 16 }}>Design findings</h2></div>
         {designFindings.length ? (
@@ -64,7 +97,7 @@ export default async function Page({ params, searchParams }: { params: Promise<{
             {designFindings.map((f) => (
               <div key={f.id} className="list-row" style={{ display: "flex", justifyContent: "space-between", gap: 16, padding: "12px 0", borderTop: "1px solid var(--rule)" }}>
                 <div>
-                  <div><b>{f.title}</b> <span className={`chip sev-${f.severity}`}>{f.severity}</span></div>
+                  <div>{(() => { const m = (f.evidence as { mark?: number | null } | null)?.mark; return m ? <span className="chip" style={{ background: "var(--ink,#111827)", color: "#fff", marginRight: 6 }}>{m}</span> : null; })()}<b>{f.title}</b> <span className={`chip sev-${f.severity}`}>{f.severity}</span></div>
                   {f.detail ? <div className="small muted">{f.detail}</div> : null}
                   <div className="small muted"><code>{f.rule}</code> · {f.url}</div>
                 </div>

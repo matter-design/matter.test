@@ -1,28 +1,21 @@
 /**
- * figma-compare job: read a Figma design node, capture the live page's text, diff them with one model call,
- * and persist the divergences as "design" findings on the run. Runs on the sanity queue (browser + model).
+ * figma-compare job: read a Figma design node, capture the live page (with the diff's issues outlined on it),
+ * diff design-vs-page with one vision call, and persist the divergences as "design" findings on the run.
+ * Runs on the sanity queue (browser + model).
  */
+import { mkdir, writeFile } from "node:fs/promises";
+import { dirname } from "node:path";
 import { eq } from "drizzle-orm";
 import type { Browser } from "playwright";
-import {
-  compareDesignToPage,
-  figmaConfigFromEnv,
-  FIGMA_NOT_SET_UP,
-  parseFigmaRef,
-  readDesignMeta,
-  renderDesignImage,
-  type PageSummary,
-  type StructuredModel,
-} from "@mattertest/agent";
-import type { FigmaCompareJob, FindingInput } from "@mattertest/core";
+import { compareDesignToPage, figmaConfigFromEnv, FIGMA_NOT_SET_UP, parseFigmaRef, readDesignMeta, renderDesignImage, type StructuredModel } from "@mattertest/agent";
+import { capturePageForCompare } from "@mattertest/checks";
+import { artefactPath, type FigmaCompareJob, type FindingInput } from "@mattertest/core";
 import { runs, tasks, type Db } from "@mattertest/db";
 import { persistFigmaCompare } from "./persist";
 
 export type FigmaCompareDeps = {
   browser: Browser;
   model: StructuredModel;
-  /** Reads the live page's visible text (worker injects the checks capturePageText). */
-  capturePage: (url: string) => Promise<PageSummary>;
   log?: (m: string) => void;
 };
 
@@ -38,11 +31,32 @@ export async function runFigmaCompare(db: Db, job: FigmaCompareJob, deps: FigmaC
     const ref = parseFigmaRef(job.figmaUrl);
     log(`reading Figma node ${ref.nodeId ?? "(none)"} from file ${ref.fileKey}`);
     const design = await readDesignMeta(cfg, ref);
-    const [designImage, page] = await Promise.all([renderDesignImage(cfg, ref), deps.capturePage(job.pageUrl)]);
-    log(`comparing "${design.name}" (image ${(designImage.bytes / 1e3).toFixed(0)} KB, ${designImage.format} @${designImage.scale}x) against ${job.pageUrl}`);
-    const { diff, usage } = await compareDesignToPage(deps.model, { design, designImage, page });
+    const designImage = await renderDesignImage(cfg, ref);
 
-    const findings: FindingInput[] = diff.findings.map((d) => ({
+    // Open the page, run the compare on its text + the design image, then outline the located issues on it.
+    let result: Awaited<ReturnType<typeof compareDesignToPage>> | undefined;
+    const page = await capturePageForCompare(deps.browser, job.pageUrl, {}, async (texts, title) => {
+      result = await compareDesignToPage(deps.model, { design, designImage, page: { url: job.pageUrl, title, texts } });
+      return result.diff.findings
+        .map((f, i) => ({ f, i }))
+        .filter(({ f }) => !!f.pageAnchor)
+        .map(({ f, i }) => ({ text: f.pageAnchor as string, label: String(i + 1), color: f.severity }));
+    });
+    if (!result) throw new Error("The design-vs-page comparison did not complete.");
+    const { diff, usage } = result;
+    log(`compared "${design.name}" against ${job.pageUrl} — ${diff.findings.length} issue(s), ${page.located} outlined`);
+
+    // Save the two reference images: the live page (with issues outlined) and the rendered design.
+    const save = async (name: string, buf: Buffer) => {
+      const uri = `figma/${job.runId}/${name}`;
+      await mkdir(dirname(artefactPath(uri)), { recursive: true });
+      await writeFile(artefactPath(uri), buf);
+      return uri;
+    };
+    const designShot = await save(`design.${designImage.format === "jpg" ? "jpg" : "png"}`, Buffer.from(designImage.dataB64, "base64"));
+    const pageShot = page.screenshot ? await save("page.png", page.screenshot) : null;
+
+    const findings: FindingInput[] = diff.findings.map((d, i) => ({
       category: "design" as const,
       rule: d.rule,
       severity: d.severity,
@@ -50,11 +64,11 @@ export async function runFigmaCompare(db: Db, job: FigmaCompareJob, deps: FigmaC
       url: job.pageUrl,
       detail: d.detail,
       selector: d.selector ?? undefined,
-      evidence: { figmaNode: d.figmaNode ?? design.nodeId, figmaFile: design.fileKey, design: designImage.url },
+      evidence: { mark: d.pageAnchor ? i + 1 : null, figmaNode: d.figmaNode ?? design.nodeId, figmaFile: design.fileKey, pageAnchor: d.pageAnchor ?? undefined },
     }));
 
     await persistFigmaCompare(db, job.runId, findings, {
-      summary: { figmaFile: design.fileKey, figmaNode: design.nodeId, pageUrl: job.pageUrl, matches: diff.matches, findings: findings.length },
+      summary: { figmaFile: design.fileKey, figmaNode: design.nodeId, pageUrl: job.pageUrl, matches: diff.matches, findings: findings.length, designShot, pageShot, outlined: page.located },
       costUsd: usage.costUsd,
       inputTokens: usage.inputTokens,
       outputTokens: usage.outputTokens,

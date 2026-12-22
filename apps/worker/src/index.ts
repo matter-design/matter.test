@@ -4,7 +4,7 @@ import { eq } from "drizzle-orm";
 import { chromium } from "playwright";
 import { ConfluenceJob, FigmaCompareJob, IngestJob, JiraExportJob, JiraFindingsJob, PlanJob, QUEUES, SanityCompileJob, SanityRunJob, SiteCheckJob, TrackJob } from "@mattertest/core";
 import { claudeModel, confluenceConfigFromEnv, embedderFromEnv, jiraConfigFromEnv } from "@mattertest/agent";
-import { capturePageText, runSiteCheck, wcagTagsForTarget, type SiteCheckStep } from "@mattertest/checks";
+import { runSiteCheck, wcagTagsForTarget, type SiteCheckStep } from "@mattertest/checks";
 import { authProfiles, createDb, decryptSecret, environments, runs, sources, tasks } from "@mattertest/db";
 import { dbBaselineStore } from "./baselines";
 import { persistSiteCheck } from "./persist";
@@ -139,7 +139,7 @@ const sanityWorker = new Worker(
   async (job) => {
     if (job.name === "compile") return runSanityCompile(db, SanityCompileJob.parse(job.data), { model: claudeModel(), log: (m) => void job.log(m), queueRun: async (j) => void (await sanityQueue.add("run", j)) });
     if (job.name === "run") return runSanityRun(db, SanityRunJob.parse(job.data), { browser, log: (m) => void job.log(m) });
-    if (job.name === "figma-compare") return runFigmaCompare(db, FigmaCompareJob.parse(job.data), { browser, model: claudeModel(), capturePage: (u) => capturePageText(browser, u), log: (m) => void job.log(m) });
+    if (job.name === "figma-compare") return runFigmaCompare(db, FigmaCompareJob.parse(job.data), { browser, model: claudeModel(), log: (m) => void job.log(m) });
     throw new Error(`Unknown sanity job ${job.name}`);
   },
   { connection, concurrency: 1 },

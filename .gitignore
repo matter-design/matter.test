@@ -6,7 +6,7 @@ coverage/
 .env
 .env.local
 *.log
-artefacts/
+/artefacts/
 test-results/
 playwright-report/
 .cache/
